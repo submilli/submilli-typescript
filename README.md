@@ -76,7 +76,7 @@ and [`@submilli/sdk`](packages/sdk/CHANGELOG.md) changelogs. To talk with us, em
 ## Development
 
 This repository is an npm workspace. In the workspace, `@submilli/ai-sdk` and
-`@submilli/mastra` use `packages/sdk` directly; when published, they depend on `@submilli/sdk`
+`@submilli/mastra` use `packages/sdk` directly. When published, they depend on `@submilli/sdk`
 from npm.
 
 ```sh
@@ -96,7 +96,7 @@ live in the ignored `.submilli-bin/` directory:
 SUBMILLI_BIN=$PWD/.submilli-bin npm run test:integration --workspaces
 ```
 
-The research examples also need the `submilli` CLI; each package's `scripts/test-server.sh`
+The research examples also need the `submilli` CLI. Each package's `scripts/test-server.sh`
 starts a suitable server, and `npm run example:check` in `packages/ai-sdk` or `packages/mastra`
 checks that package's example against it.
 
