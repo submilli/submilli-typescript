@@ -35,59 +35,137 @@ permissions:
 The program imports `@tools`, calls `lookup({id:"42"})` and returns `"45"`.
 The integration test checks one invocation and reads the result after reattaching.
 
-## Install the extension
+## Use Pi with a Runtime Blueprint
 
-Create one extension per embedded Pi session. This example assumes Pi has a
-configured model and your `myCustomerTools` extension registers `lookup`.
+This example uses the `demo` Blueprint above and a model configured in Pi.
+Set `SUBMILLI_SERVER` and `SUBMILLI_SERVER_TOKEN` for your Runtime server.
+The local `lookup` tool stands in for an order database. It exposes the total
+as structured data so a Submilli program can read it through `@tools`.
 
 ```ts
-import { createAgentSession, DefaultResourceLoader } from "@earendil-works/pi-coding-agent";
-import { agents } from "@submilli/sdk";
+import {
+  createAgentSession,
+  DefaultResourceLoader,
+  getAgentDir,
+  type ExtensionFactory,
+} from "@earendil-works/pi-coding-agent";
+import { Type } from "typebox";
+import { runtime } from "@submilli/sdk";
 import { createSubmilliExtension } from "@submilli/pi";
 
-const submilli = createSubmilliExtension({
-  backend: agents({ baseURL, token, space: "acme", channel: "orders" }),
-  variables: { userId: user.id },
-  secrets: { GITHUB_TOKEN: user.githubToken },
-  allowTools: ["lookup"],
-  toolAccess: "exclusive",
-  systemPrompt: true,
-});
+const orders: ExtensionFactory = pi => {
+  pi.registerTool({
+    name: "lookup",
+    label: "Lookup",
+    description: "Read an order by ID",
+    parameters: Type.Object({ id: Type.String() }),
+    outputSchema: Type.Object({ total: Type.Number() }),
+    async execute(_callId, { id }) {
+      if (id !== "42") throw new Error("Unknown order");
+      return {
+        content: [{ type: "text", text: "Order found" }],
+        details: {},
+        structuredContent: { total: 45 },
+      };
+    },
+  });
+};
 
-const loader = new DefaultResourceLoader({
-  extensionFactories: [myCustomerTools, submilli],
-});
-await loader.reload();
-const { session } = await createAgentSession({ resourceLoader: loader });
+async function startPi(submilli: ExtensionFactory) {
+  const loader = new DefaultResourceLoader({
+    cwd: process.cwd(),
+    agentDir: getAgentDir(),
+    extensionFactories: [orders, submilli],
+  });
+  await loader.reload();
+  return createAgentSession({ resourceLoader: loader });
+}
 
-await session.prompt("Check order 42");
-await session.prompt("What was the total?");
-```
-
-The first prompt discovers callable tools, opens Submilli and installs the six
-tools and instructions before inference. Later prompts reuse the same session.
-To use Runtime, import `runtime` from `@submilli/sdk` and change the backend to
-`runtime({ blueprint: "demo" })`. Runtime receives only the bindings and tools.
-
-### Typed jobs and existing sessions
-
-For an event, add `deliveryId` and `input` to the extension configuration.
-The application supplies these values separately from the user's message.
-
-```ts
+const backend = runtime({ blueprint: "demo" });
 const submilli = createSubmilliExtension({
   backend,
   allowTools: ["lookup"],
-  deliveryId: event.id,
-  input: { type: "check_order", data: { orderId: "42" } },
+  toolAccess: "strict",
+  systemPrompt: true,
+});
+
+const { session } = await startPi(submilli);
+try {
+  await session.prompt("Use lookup to find the total for order 42.");
+  console.log(session.getLastAssistantText());
+
+  await session.prompt("What is twice that total?");
+  console.log(session.getLastAssistantText());
+  console.log("Submilli session ID", submilli.getSession().id);
+} finally {
+  session.dispose();
+}
+```
+
+The first `session.prompt()` discovers the approved Pi tools and opens Submilli
+before inference. The second prompt reuses that session. With `strict` access,
+Pi can call `lookup` only through a Submilli program. For example, Pi can send
+this code to `submilli__typescript__execute` to get `"45"`.
+
+```ts
+import tools from "@tools";
+
+function main(): string {
+  return String(tools.lookup({ id: "42" }).total);
+}
+```
+
+## Use an Agents External Channel
+
+Keep `orders`, `startPi` and the Pi prompt calls above. Replace the Runtime
+backend and extension configuration with the following. Your application
+supplies the variables and secrets when it creates the extension. Use a channel
+configured for these bindings and keep credentials out of user messages.
+
+```ts
+import { agents } from "@submilli/sdk";
+
+const backend = agents({
+  baseURL: process.env.AGENTS_URL!,
+  token: process.env.AGENTS_TOKEN!,
+  space: "acme",
+  channel: "orders",
+});
+
+const submilli = createSubmilliExtension({
+  backend,
+  variables: { tenantId: "acme" },
+  secrets: { ORDERS_TOKEN: process.env.ORDERS_TOKEN! },
+  allowTools: ["lookup"],
+  toolAccess: "exclusive",
 });
 ```
 
-Without an explicit delivery ID the extension derives one from the Pi session
-ID. Supply a stable delivery ID when retrying an event across Pi sessions.
-For an existing Submilli session use `sessionId` in place of the delivery,
-input, variables and secrets. Attach only after reconciling pending work.
-Attachment never invokes a selected entry again.
+### Process a typed order event
+
+For event-driven work, use the Agents backend above and supply the event ID
+and typed input separately from the prompt. Use the same delivery ID when
+retrying the same event across Pi sessions. If you omit it, the extension
+derives one from the Pi session ID.
+
+```ts
+const event = { id: "delivery-123", orderId: "42" };
+const job = createSubmilliExtension({
+  backend,
+  allowTools: ["lookup"],
+  deliveryId: event.id,
+  input: { type: "check_order", data: { orderId: event.orderId } },
+});
+
+const { session: worker } = await startPi(job);
+try {
+  await worker.prompt(`Check order ${event.orderId}.`);
+  console.log(job.getSession().entry);
+  console.log(worker.getLastAssistantText());
+} finally {
+  worker.dispose();
+}
+```
 
 On a new Agents job, an unbound or incompatible entry continues to Pi as usual.
 A selected Function runs once through a temporary Pi tool with the pinned
@@ -96,13 +174,42 @@ entry answers locally. A successful trial goes to the configured model for revie
 A blocked or failed entry stops locally and requires host intervention.
 These execution routes are still tested against the Agents fixture.
 
+## Resume a Submilli session
+
+Save `submilli.getSession().id` after the first prompt. To continue later,
+create a fresh extension with that ID, the same backend and matching tool
+contracts. This example uses the Runtime session from the first example.
+It starts a new Pi conversation and reads the previous Submilli execution.
+Pi manages its own conversation history separately.
+
+```ts
+const resumed = createSubmilliExtension({
+  backend: runtime({ blueprint: "demo" }),
+  sessionId: process.env.SUBMILLI_SESSION_ID!,
+  allowTools: ["lookup"],
+  toolAccess: "strict",
+});
+
+const { session: next } = await startPi(resumed);
+try {
+  await next.prompt("Read the last Submilli run and summarize its result.");
+  console.log(next.getLastAssistantText());
+} finally {
+  next.dispose();
+}
+```
+
+Use `sessionId` in place of `deliveryId`, `input`, `variables` and `secrets`.
+Attach only after reconciling pending work. Attachment never invokes a selected
+entry again. Disposing Pi leaves the remote session available. When the job is
+complete, the host can call `await resumed.getSession().delete()` for Runtime
+or explicitly finish an Agents job with its verified outcome.
+
 Pi continues past exceptions in input hooks. If setup fails, the extension
 consumes the prompt, displays a generic error and prevents automatic retries.
 After prompting, `submilli.getSession()` returns the SDK session or throws the
-initialization error with its cause. Use the handle to save the ID, explicitly
-finish an Agents job or delete a Runtime session. The host decides when the job
-is complete. For side effects across process restarts, persist receipts and
-reconcile interrupted work before continuing.
+initialization error with its cause. For side effects across process
+restarts, persist receipts and reconcile interrupted work before continuing.
 
 ## System prompt
 
@@ -128,6 +235,8 @@ const submilli = createSubmilliExtension({
 This flag leaves tool registration and access checks unchanged. The extension
 uses Pi's structured prompt sections. A host that forces a complete system
 prompt overrides those sections.
+
+## Submilli tools
 
 The tool names share the prefix `submilli__typescript__`.
 
