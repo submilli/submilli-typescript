@@ -37,16 +37,22 @@ export async function lookup<S extends Session>(
   return { ...result, calls };
 }
 
-export async function runPi<S extends Session>(submilli: PiTools<S>, customer: ExtensionFactory, existingId?: string) {
-  const models = await ModelRuntime.create({
-    credentials: new InMemoryCredentialStore(), modelsStore: new InMemoryModelsStore(),
-    modelsPath: null, allowModelNetwork: false,
-  });
+function lookupModel() {
   const fake = fauxProvider();
   fake.setResponses([
     fauxAssistantMessage(fauxToolCall("submilli__typescript__execute", { code: program }, { id: "run_1" }), { stopReason: "toolUse" }),
     fauxAssistantMessage("Done"),
   ]);
+  return fake;
+}
+
+export async function runPi<S extends Session>(
+  submilli: PiTools<S>, customer: ExtensionFactory, existingId?: string, fake = lookupModel(),
+) {
+  const models = await ModelRuntime.create({
+    credentials: new InMemoryCredentialStore(), modelsStore: new InMemoryModelsStore(),
+    modelsPath: null, allowModelNetwork: false,
+  });
   models.registerNativeProvider(fake.provider);
   await models.refresh({ allowNetwork: false });
   const cwd = mkdtempSync(join(tmpdir(), "submilli-lookup-"));

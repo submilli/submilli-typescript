@@ -59,8 +59,32 @@ await pi.prompt(prompt);
 This is a prompt-only example. For typed tasks, the host must inspect
 `session.entry` before prompting. The integration only registers tools. It
 does not invoke entry Functions, start inference or finish the customer's job.
-The host owns session lifetime and the decision to include trusted system
-instructions in Pi's context.
+The host owns session lifetime.
+
+## System prompt
+
+By default the extension adds a short Submilli section to Pi's system prompt
+after opening or attaching. It explains the selected tool access mode, how to
+combine work in a program, and how to handle permission decisions. With Agents,
+a separate section contains the trusted instructions returned by the External
+Channel. The user prompt stays in the user message. The TypeScript language
+guide stays on the execution tool.
+
+To manage all instructions yourself, disable both additions when creating the
+integration.
+
+```ts
+const submilli = createSubmilliTools({
+  backend,
+  allowTools: ["lookup"],
+  toolAccess: "exclusive",
+  systemPrompt: false,
+});
+```
+
+This flag leaves tool registration and access checks unchanged. The extension
+uses Pi's structured prompt sections. A host that forces a complete system
+prompt overrides those sections.
 
 The tool names share the prefix `submilli__typescript__`.
 
@@ -82,10 +106,31 @@ Hidden, model-only and Submilli tools are excluded. The Pi adapter for Agents ch
 For existing Runtime sessions,
 supply the same customer tool contracts used at opening.
 
-**Every direct Pi call bypasses Submilli**, including shell, filesystem, MCP
-and customer tools exposed directly to the model. The allowlist only governs
-access from programs through `@tools`. Use Pi's own exposure settings and
-permissions to restrict direct access. Pi can record nested arguments in its
+Set `toolAccess` when creating the extension. The default is `"exclusive"`.
+
+```ts
+const submilli = createSubmilliTools({
+  backend,
+  allowTools: ["lookup"],
+  toolAccess: "strict",
+});
+```
+
+| Mode | Direct calls to allowlisted tools | Other Pi tools |
+| --- | --- | --- |
+| `shared` | Pi's normal exposure rules | Pi's normal exposure rules |
+| `exclusive` | Only through Submilli callbacks | Pi's normal exposure rules |
+| `strict` | Only through Submilli callbacks | Only the six Submilli tools are available directly |
+
+The extension hides restricted declarations from the model and blocks calls at
+Pi dispatch, including calls nested inside another Pi tool. Approved callbacks
+still pass through Pi validation and permission hooks. Keep the Submilli
+execution tool active so Pi can apply its declaration filter.
+
+In exclusive mode a separate shell, filesystem or MCP tool can still provide
+another way to perform the same action. Use strict mode to restrict all Pi tool
+calls. These modes govern Pi tool dispatch. They cannot isolate arbitrary code
+run by the host or other extensions. Pi can record nested arguments in its
 transcript. Keep secrets in local handlers and out of schemas and arguments.
 
 Return `structuredContent` with an output schema or configure an explicit
