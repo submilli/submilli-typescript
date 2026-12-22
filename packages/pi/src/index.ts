@@ -1,6 +1,7 @@
-import type { AgentSession, ExtensionAPI, ExtensionFactory } from "@earendil-works/pi-coding-agent";
-import { idempotencyKey, type Backend, type OpenOptions, type RequestOptions, type Session } from "@submilli/sdk";
+import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
+import { idempotencyKey, type Backend, type OpenOptions, type Session } from "@submilli/sdk";
 import { Type } from "typebox";
+import { selectEntry } from "./entry.ts";
 import { installPrompt } from "./prompt.ts";
 import { names, toolAccess, type ToolAccess } from "./access.ts";
 import { answer, discoverCustomerTools, matches, type CustomerTools, type Declaration } from "./customer.ts";
@@ -8,59 +9,96 @@ import { answer, discoverCustomerTools, matches, type CustomerTools, type Declar
 export type { ToolAccess } from "./access.ts";
 export { discoverCustomerTools, type CustomerTools, type Declaration } from "./customer.ts";
 
-export interface PiTools<S extends Session> {
-  /** Install in the resource loader before creating one embedded Pi session. */
-  extension: ExtensionFactory;
-  open(pi: AgentSession, options: Omit<OpenOptions, "tools">): Promise<S>;
-  attach(pi: AgentSession, id: string, options?: RequestOptions): Promise<S>;
+export interface SubmilliExtension<S extends Session> {
+  (pi: ExtensionAPI): void;
+  /** Access the underlying SDK session after the first prompt, e.g. to finish the job. */
+  getSession(): S;
 }
 
-export interface SubmilliOptions<S extends Session> extends CustomerTools {
+export interface SubmilliOptions<S extends Session> extends CustomerTools,
+  Partial<Omit<OpenOptions, "tools" | "prompt">> {
   backend: Backend<S>;
+  /** Resume this existing session on the first prompt instead of creating a new one. */
+  sessionId?: string;
   toolAccess?: ToolAccess;
   /** Include execution guidance and trusted Agents instructions in Pi's system prompt. Defaults to true. */
   systemPrompt?: boolean;
 }
 
-export function createSubmilliTools<S extends Session>(
+/** Install once alongside the host's other Pi extensions. */
+export function createSubmilliExtension<S extends Session>(
   options: SubmilliOptions<S>,
-): PiTools<S> {
-  // The same allowlist governs both dispatch and visibility for the life of the session.
-  const customer = { ...options, allowTools: [...options.allowTools] };
-  const { toolAccess: mode = "exclusive", systemPrompt = true } = options;
+): SubmilliExtension<S> {
+  const {
+    backend, sessionId, deliveryId, variables, secrets, input, signal,
+    toolAccess: mode = "exclusive", systemPrompt = true, ...customer
+  } = options;
+  if (sessionId !== undefined && (deliveryId !== undefined || variables || secrets || input)) {
+    throw new Error("An existing session already has its task, variables and secrets");
+  }
+  customer.allowTools = [...customer.allowTools];
   const access = toolAccess(mode, customer.allowTools);
-  let extension: ExtensionAPI | undefined;
-  let binding = false;
-  async function bind(pi: AgentSession, connect: (tools: Declaration[]) => Promise<S>, opts: RequestOptions) {
-    if (!extension || binding) throw new Error("Install a fresh Submilli extension for each Pi session");
-    binding = true;
-    let session: S | undefined;
-    try {
-      const tools = discoverCustomerTools(pi, customer);
-      session = await connect(tools);
-      const descriptions = await session.instructions(opts);
-      const pins = session.pinnedTools;
-      const approved = pins ? tools.filter(tool => pins.some(pin => matches(pin, tool))) : tools;
-      register(extension, session, approved, customer, descriptions, access);
-      if (systemPrompt) installPrompt(extension, mode, approved.length > 0, descriptions.system);
-      return session;
-    } catch (cause) {
-      binding = false;
-      if (!session) throw cause;
-      // Opening may already have committed, especially on Runtime where
-      // creating again has no idempotency guarantee.
-      throw new Error(`Could not register Pi tools. Reattach to session ${session.id}`, { cause });
+  let assigned = false;
+  let session: S | undefined;
+  let failure: Error | undefined;
+
+  async function connect(pi: ExtensionAPI, ctx: ExtensionContext, prompt: string): Promise<void> {
+    const tools = discoverCustomerTools(pi, customer);
+    session = sessionId !== undefined
+      ? await backend.attach(sessionId, { signal })
+      : await backend.open({
+          deliveryId: deliveryId ?? await idempotencyKey(ctx.sessionManager.getSessionId()),
+          prompt, tools, signal, ...(variables && { variables }), ...(secrets && { secrets }), ...(input && { input }),
+        });
+    const descriptions = await session.instructions({ signal });
+    const pins = session.pinnedTools;
+    const approved = pins ? tools.filter(tool => pins.some(pin => matches(pin, tool))) : tools;
+    register(pi, session, approved, customer, descriptions, access);
+    if (systemPrompt) installPrompt(pi, mode, approved.length > 0, descriptions.system);
+    if (session.entry.kind === "selected" && sessionId === undefined) {
+      if (!("invokeEntry" in session) || typeof session.invokeEntry !== "function") {
+        throw new Error("Backend cannot invoke a selected entry");
+      }
+      await selectEntry(pi, ctx, {
+        stage: session.entry.stage, tools: approved, customer, access,
+        key: await idempotencyKey("entry:" + session.id), invoke: session.invokeEntry.bind(session),
+      });
     }
   }
-  return {
-    extension(api) {
-      if (extension) throw new Error("Submilli extension already installed");
-      access.install(api);
-      extension = api;
+
+  function install(pi: ExtensionAPI): void {
+    if (assigned) throw new Error("Use a fresh Submilli extension for each Pi session");
+    assigned = true;
+    access.install(pi);
+    let owner: string | undefined;
+    let binding: Promise<void> | undefined;
+    pi.on("input", async ({ text }, ctx) => {
+      const current = ctx.sessionManager.getSessionId();
+      owner ??= current;
+      try {
+        if (owner !== current) throw new Error("Use a fresh Submilli extension for each Pi session");
+        // Share initialization even across concurrent prompts. A lost Runtime
+        // open response is ambiguous, so do not silently repeat a failed open.
+        binding ??= connect(pi, ctx, text);
+        await binding;
+      } catch (cause) {
+        // Pi continues past thrown input hook errors. Explicitly consume the
+        // prompt and keep sensitive backend diagnostics out of the transcript.
+        const message = session ? "Could not initialize Submilli session " + session.id : "Could not open Submilli session";
+        failure = new Error(message, { cause });
+        pi.sendMessage({ customType: "submilli.error", content: "Submilli initialization failed.", display: true });
+        return { action: "handled" };
+      }
+    });
+  }
+
+  return Object.assign(install, {
+    getSession(): S {
+      if (failure) throw failure;
+      if (!session) throw new Error("Prompt Pi before accessing the Submilli session");
+      return session;
     },
-    open: (pi, opts) => bind(pi, tools => options.backend.open({ ...opts, tools }), opts),
-    attach: (pi, id, opts = {}) => bind(pi, () => options.backend.attach(id, opts), opts),
-  };
+  });
 }
 
 function display(value: unknown) {

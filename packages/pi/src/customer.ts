@@ -1,6 +1,6 @@
 import { isDeepStrictEqual } from "node:util";
 import type { TSchema } from "typebox";
-import type { AgentSession, AgentToolResult, ExtensionToolContext } from "@earendil-works/pi-coding-agent";
+import type { ExtensionAPI, AgentToolResult, ExtensionToolContext } from "@earendil-works/pi-coding-agent";
 import { inlineRefs, toolResult, type JSONSchema, type PendingCall, type PinnedTool, type SessionTool, type ToolResult } from "@submilli/sdk";
 import { Value } from "typebox/value";
 
@@ -20,14 +20,16 @@ export const prefix = "submilli__typescript__";
 
 /** Only Pi metadata crosses this boundary. The host retains mappings and handlers. */
 export function discoverCustomerTools(
-  pi: Pick<AgentSession, "getAllTools" | "getCallableToolNames">,
+  pi: Pick<ExtensionAPI, "getAllTools" | "getActiveTools">,
   options: CustomerTools,
 ): Declaration[] {
   const allowed = new Set(options.allowTools);
-  const callable = new Set(pi.getCallableToolNames());
+  const active = new Set(pi.getActiveTools());
   const declarations: Declaration[] = [];
   for (const { name, description, parameters, outputSchema, exposure } of pi.getAllTools()) {
-    if (!allowed.has(name) || !callable.has(name) || name.startsWith(prefix) ||
+    // Pi exposes inactive codemode and deferred tools to ctx.executeTool.
+    const callable = active.has(name) || exposure === "codemode" || exposure === "deferred";
+    if (!allowed.has(name) || !callable || name.startsWith(prefix) ||
         exposure === "model-only" || exposure === "hidden") continue;
     declarations.push({ description, ...contract(name, parameters, outputSchema, options) });
   }

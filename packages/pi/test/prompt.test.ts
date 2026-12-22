@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { fauxAssistantMessage, fauxProvider, getCurrentSystemPrompt, getCurrentTools } from "@earendil-works/pi-ai";
 import type { ExtensionFactory } from "@earendil-works/pi-coding-agent";
-import { createSubmilliTools } from "@submilli/pi";
+import { createSubmilliExtension } from "@submilli/pi";
 import { runtime, type Backend } from "@submilli/sdk";
 import { FakeAgents } from "../../sdk/test/fake-agents.ts";
 import { FakeServer, PROMPT, SERVER, TOKEN } from "../../sdk/test/fake-server.ts";
@@ -19,7 +19,7 @@ async function observe(
   options: { systemPrompt?: boolean; toolAccess?: "strict" | "shared" } = {},
   existingId?: string,
 ) {
-  const integration = createSubmilliTools({ backend, allowTools: [], ...options });
+  const integration = createSubmilliExtension({ backend, allowTools: [], ...options, ...(existingId && { sessionId: existingId }) });
   const fake = fauxProvider();
   let system = "";
   let description: string | undefined;
@@ -28,7 +28,7 @@ async function observe(
     description = getCurrentTools(context.messages).find(tool => tool.name === "submilli__typescript__execute")?.description;
     return fauxAssistantMessage("Done");
   }]);
-  await runPi(integration, host, existingId, fake);
+  await runPi(integration, host, fake);
   assert.match(system, /Preserve the host instructions/);
   assert.equal(description, PROMPT.prompt);
   assert.ok(!system.includes(PROMPT.prompt));

@@ -57,7 +57,7 @@ export class FakeAgents {
         case "/builtins/docs": return Response.json({ results: query.getAll("name").map(name => ({ name })) });
         case "/last-run": return this.last ? Response.json(this.last) : new Response(null, { status: 204 });
       }
-      const run = this.runs.get(route.slice("/runs/".length));
+      const run = this.runs.get(decodeURIComponent(route.slice("/runs/".length)));
       if (route.startsWith("/runs/") && run) return state(run);
     }
     if (method === "POST" && (route === "/execute" || route === "/entry") && key) {
@@ -88,7 +88,8 @@ export class FakeAgents {
     }
     const match = /^\/runs\/([^/]+)\/resume$/.exec(route);
     if (method === "POST" && match) {
-      const run = this.runs.get(match[1]!);
+      const runId = decodeURIComponent(match[1]!);
+      const run = this.runs.get(runId);
       const reply = (body.results as Json[])[0]!;
       if (!run || reply.call_id !== "c1") return error(400, "unknown_call");
       this.replies.push(reply);
@@ -99,7 +100,7 @@ export class FakeAgents {
       const result = reply.value as Json | undefined;
       this.sequence++;
       this.last = { ...run, status: "finished", result: reply.ok ? String(result?.total) : null, error: reply.error ?? null };
-      this.runs.set(match[1]!, this.last);
+      this.runs.set(runId, this.last);
       return state(this.last);
     }
     if (method === "POST" && route === "/finish" && key) {

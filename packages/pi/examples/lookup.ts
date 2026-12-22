@@ -10,14 +10,14 @@ import {
   fauxAssistantMessage, fauxProvider, fauxToolCall, InMemoryCredentialStore, InMemoryModelsStore,
 } from "@earendil-works/pi-ai";
 import { runtime, type Backend, type Session } from "@submilli/sdk";
-import { createSubmilliTools, type PiTools } from "@submilli/pi";
+import { createSubmilliExtension, type SubmilliExtension } from "@submilli/pi";
 
 export const program = 'import tools from "@tools"; function main(): string { return String(tools.lookup({id:"42"}).total); }';
 
 export async function lookup<S extends Session>(
   backend: Backend<S>,
 ) {
-  const submilli = createSubmilliTools({ backend, allowTools: ["lookup"] });
+  const submilli = createSubmilliExtension({ backend, allowTools: ["lookup"] });
   let calls = 0;
   const customer: ExtensionFactory = pi => {
     pi.registerTool({
@@ -47,7 +47,7 @@ function lookupModel() {
 }
 
 export async function runPi<S extends Session>(
-  submilli: PiTools<S>, customer: ExtensionFactory, existingId?: string, fake = lookupModel(),
+  submilli: SubmilliExtension<S>, customer: ExtensionFactory, fake = lookupModel(), prompts = ["Check order 42"],
 ) {
   const models = await ModelRuntime.create({
     credentials: new InMemoryCredentialStore(), modelsStore: new InMemoryModelsStore(),
@@ -58,7 +58,7 @@ export async function runPi<S extends Session>(
   const cwd = mkdtempSync(join(tmpdir(), "submilli-lookup-"));
   const settingsManager = SettingsManager.inMemory({ compaction: { enabled: false }, retry: { enabled: false } });
   const loader = new DefaultResourceLoader({
-    cwd, agentDir: cwd, settingsManager, extensionFactories: [customer, submilli.extension],
+    cwd, agentDir: cwd, settingsManager, extensionFactories: [customer, submilli],
   });
   await loader.reload();
   const { session: pi } = await createAgentSession({
@@ -66,14 +66,10 @@ export async function runPi<S extends Session>(
     sessionManager: SessionManager.inMemory(cwd), resourceLoader: loader, noTools: "builtin",
   });
   try {
-    const prompt = "Check order 42";
-    const session = existingId
-      ? await submilli.attach(pi, existingId)
-      : await submilli.open(pi, { deliveryId: "order-42", prompt });
-    if (session.entry.kind === "selected") throw new Error("This example requires a prompt-only session");
-    await pi.prompt(prompt);
+    for (const prompt of prompts) await pi.prompt(prompt);
+    const session = submilli.getSession();
     const messages = pi.messages.filter(m => m.role === "toolResult");
-    return { session, messages, tools: pi.getActiveToolNames() };
+    return { session, messages, modelCalls: fake.state.callCount, transcript: pi.messages, tools: pi.getActiveToolNames() };
   } finally {
     pi.dispose();
     rmSync(cwd, { recursive: true, force: true });

@@ -13,10 +13,12 @@ export const names: Record<"execute" | "lastRun" | "search" | "builtinsList" | "
   builtins: prefix + "builtins__docs",
 };
 
+export const entryTool: string = prefix + "entry";
 const sdkTools = new Set(Object.values(names));
 
 interface AccessPolicy {
   install(pi: ExtensionAPI): void;
+  allowEntry(id: string): void;
   prepareLoadout(loadout: ToolLoadout): ToolLoadoutChanges;
   dispatch<T>(parent: string, name: string, invoke: () => Promise<T>): Promise<T>;
 }
@@ -27,6 +29,7 @@ export function toolAccess(mode: ToolAccess, allowTools: readonly string[]): Acc
     throw new RangeError("Unknown Submilli toolAccess mode");
   }
 
+  let entryId: string | undefined;
   const callback = new AsyncLocalStorage<{ parent: string; name: string; used: boolean }>();
 
   function restricted(name: string) {
@@ -35,9 +38,16 @@ export function toolAccess(mode: ToolAccess, allowTools: readonly string[]): Acc
   }
 
   return {
+    allowEntry(id: string) {
+      entryId = id;
+    },
     install(pi: ExtensionAPI) {
       if (mode === "shared") return;
       pi.on("tool_call", event => {
+        if (event.toolName === entryTool && event.toolCallId === entryId && !event.parentToolCallId) {
+          entryId = undefined;
+          return;
+        }
         if (!restricted(event.toolName)) return;
         // A parent ID alone would also admit a different orchestrator. Limit
         // the exception to one matching nested call from this SDK invocation.

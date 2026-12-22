@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { FakeAgents } from "../../sdk/test/fake-agents.ts";
 import { runPi, program } from "../examples/lookup.ts";
-import { createSubmilliTools, discoverCustomerTools } from "@submilli/pi";
+import { createSubmilliExtension, discoverCustomerTools } from "@submilli/pi";
 
 import { Type } from "typebox";
 import type { ExtensionFactory } from "@earendil-works/pi-coding-agent";
@@ -16,8 +16,8 @@ async function lookup(
   scenario: "ok" | "blocked" | "invalid" | "failed" | "mapped" = "ok",
   existingId?: string,
 ) {
-  const submilli = createSubmilliTools({
-    backend, allowTools: ["lookup"],
+  const submilli = createSubmilliExtension({
+    backend, allowTools: ["lookup"], ...(existingId && { sessionId: existingId }),
     ...(scenario === "mapped" && { outputMappings: { lookup: { schema: outputSchema, map: result => result.details } } }),
   });
   let calls = 0;
@@ -42,7 +42,7 @@ async function lookup(
       },
     });
   };
-  const result = await runPi(submilli, customer, existingId);
+  const result = await runPi(submilli, customer);
   return { ...result, calls, hooks };
 }
 
@@ -84,7 +84,7 @@ test("Pi validation and the live callable set guard nested dispatch", async () =
 test("only explicitly approved and callable customer tools are declared", () => {
   const names = ["lookup", "submilli__typescript__execute", "private", "inactive"];
   const declarations = discoverCustomerTools({
-    getCallableToolNames: () => names.slice(0, 3),
+    getActiveTools: () => names.slice(0, 3),
     getAllTools: () => names.map(name => ({
       name, description: name, parameters: {}, exposure: "direct" as const,
     })) as ReturnType<import("@earendil-works/pi-coding-agent").AgentSession["getAllTools"]>,
@@ -133,4 +133,17 @@ test("aborting during Pi approval does not record a denial", async () => {
   const call = { tool: "lookup", args: { id: "42" }, executionId: "r", callId: "c" };
   const pins = JSON.parse(JSON.stringify([declaration]));
   await assert.rejects(answer(call, context, controller.signal, { allowTools: ["lookup"] }, pins), { name: "AbortError" });
+});
+
+test("a blocked entry callback is denied through Pi without model fallback", async () => {
+  const endpoint = new FakeAgents();
+  endpoint.entry = {
+    entry_decision: "selected", entry_function: { name: "order", revision: "7", stage: "trial" },
+  };
+  endpoint.programs.set("entry", [["lookup", { id: "42" }]]);
+  const { calls, hooks, modelCalls } = await lookup(endpoint.backend(), "blocked");
+  assert.equal(calls, 0);
+  assert.equal(modelCalls, 0);
+  assert.deepEqual(hooks, ["submilli__typescript__entry", "lookup"]);
+  assert.equal(endpoint.replies[0]?.ok, false);
 });

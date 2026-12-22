@@ -59,7 +59,7 @@ npm pack --workspaces --pack-destination "$scratch/packs" >/dev/null 2>&1
   node -e 'import("@submilli/sdk").then((m) => { if (!m.Submilli) process.exit(1) })'
   node -e 'import("@submilli/ai-sdk").then((m) => { if (!m.submilliTools) process.exit(1) })'
   node -e 'import("@submilli/mastra").then((m) => { if (!m.createSubmilliTools) process.exit(1) })'
-  node -e 'import("@submilli/pi").then((m) => { if (!m.createSubmilliTools) process.exit(1) })'
+  node -e 'import("@submilli/pi").then((m) => { if (!m.createSubmilliExtension) process.exit(1) })'
   for pack in ../packs/submilli-ai-sdk-*.tgz ../packs/submilli-mastra-*.tgz ../packs/submilli-pi-*.tgz; do
     tar -xOzf "$pack" package/package.json |
       node -e 'let s="";process.stdin.on("data",(d)=>s+=d).on("end",()=>{const v=JSON.parse(s).dependencies["@submilli/sdk"];if(!/^\^\d/.test(v)){console.error(`@submilli/sdk dependency is ${v}`);process.exit(1)}})'

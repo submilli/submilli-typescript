@@ -35,31 +35,74 @@ permissions:
 The program imports `@tools`, calls `lookup({id:"42"})` and returns `"45"`.
 The integration test checks one invocation and reads the result after reattaching.
 
-## Connect a session
+## Install the extension
+
+Create one extension per embedded Pi session. This example assumes Pi has a
+configured model and your `myCustomerTools` extension registers `lookup`.
 
 ```ts
-import { runtime, agents } from "@submilli/sdk";
-import { createSubmilliTools } from "@submilli/pi";
+import { createAgentSession, DefaultResourceLoader } from "@earendil-works/pi-coding-agent";
+import { agents } from "@submilli/sdk";
+import { createSubmilliExtension } from "@submilli/pi";
 
-const backend = runtime({ blueprint: "demo" });
-// Or use agents({ baseURL, token, space: "acme", channel: "orders" }).
-const submilli = createSubmilliTools({ backend, allowTools: ["lookup"] });
+const submilli = createSubmilliExtension({
+  backend: agents({ baseURL, token, space: "acme", channel: "orders" }),
+  variables: { userId: user.id },
+  secrets: { GITHUB_TOKEN: user.githubToken },
+  allowTools: ["lookup"],
+  toolAccess: "exclusive",
+  systemPrompt: true,
+});
+
+const loader = new DefaultResourceLoader({
+  extensionFactories: [myCustomerTools, submilli],
+});
+await loader.reload();
+const { session } = await createAgentSession({ resourceLoader: loader });
+
+await session.prompt("Check order 42");
+await session.prompt("What was the total?");
 ```
 
-Include `submilli.extension` in the resource loader's `extensionFactories`
-alongside your own extensions. Create one integration per Pi session. After
-Pi initializes, before prompting, bind it to Submilli.
+The first prompt discovers callable tools, opens Submilli and installs the six
+tools and instructions before inference. Later prompts reuse the same session.
+To use Runtime, import `runtime` from `@submilli/sdk` and change the backend to
+`runtime({ blueprint: "demo" })`. Runtime receives only the bindings and tools.
+
+### Typed jobs and existing sessions
+
+For an event, add `deliveryId` and `input` to the extension configuration.
+The application supplies these values separately from the user's message.
 
 ```ts
-const session = await submilli.open(pi, { deliveryId, prompt });
-// For an existing session, use await submilli.attach(pi, sessionId) instead.
-await pi.prompt(prompt);
+const submilli = createSubmilliExtension({
+  backend,
+  allowTools: ["lookup"],
+  deliveryId: event.id,
+  input: { type: "check_order", data: { orderId: "42" } },
+});
 ```
 
-This is a prompt-only example. For typed tasks, the host must inspect
-`session.entry` before prompting. The integration only registers tools. It
-does not invoke entry Functions, start inference or finish the customer's job.
-The host owns session lifetime.
+Without an explicit delivery ID the extension derives one from the Pi session
+ID. Supply a stable delivery ID when retrying an event across Pi sessions.
+For an existing Submilli session use `sessionId` in place of the delivery,
+input, variables and secrets. Attach only after reconciling pending work.
+Attachment never invokes a selected entry again.
+
+On a new Agents job, an unbound or incompatible entry continues to Pi as usual.
+A selected Function runs once through a temporary Pi tool with the pinned
+arguments. Pi records the local steps with zero token usage. A successful active
+entry answers locally. A successful trial goes to the configured model for review.
+A blocked or failed entry stops locally and requires host intervention.
+These execution routes are still tested against the Agents fixture.
+
+Pi continues past exceptions in input hooks. If setup fails, the extension
+consumes the prompt, displays a generic error and prevents automatic retries.
+After prompting, `submilli.getSession()` returns the SDK session or throws the
+initialization error with its cause. Use the handle to save the ID, explicitly
+finish an Agents job or delete a Runtime session. The host decides when the job
+is complete. For side effects across process restarts, persist receipts and
+reconcile interrupted work before continuing.
 
 ## System prompt
 
@@ -74,7 +117,7 @@ To manage all instructions yourself, disable both additions when creating the
 integration.
 
 ```ts
-const submilli = createSubmilliTools({
+const submilli = createSubmilliExtension({
   backend,
   allowTools: ["lookup"],
   toolAccess: "exclusive",
@@ -109,7 +152,7 @@ supply the same customer tool contracts used at opening.
 Set `toolAccess` when creating the extension. The default is `"exclusive"`.
 
 ```ts
-const submilli = createSubmilliTools({
+const submilli = createSubmilliExtension({
   backend,
   allowTools: ["lookup"],
   toolAccess: "strict",
@@ -138,7 +181,7 @@ mapping. Only the resulting JSON is submitted. Display text and private details
 stay local unless the mapping deliberately returns them.
 
 ```ts
-createSubmilliTools({
+createSubmilliExtension({
   backend,
   allowTools: ["lookup"],
   contractVersions: { lookup: "1.0.0" },

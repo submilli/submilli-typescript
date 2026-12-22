@@ -3,7 +3,7 @@ import { test } from "node:test";
 import { Type } from "typebox";
 import { fauxAssistantMessage, fauxProvider, fauxToolCall, getCurrentTools } from "@earendil-works/pi-ai";
 import type { ExtensionFactory } from "@earendil-works/pi-coding-agent";
-import { createSubmilliTools } from "@submilli/pi";
+import { createSubmilliExtension } from "@submilli/pi";
 import { FakeAgents } from "../../sdk/test/fake-agents.ts";
 import { program, runPi } from "../examples/lookup.ts";
 
@@ -14,7 +14,7 @@ for (const mode of ["shared", "exclusive", "strict"] as const) {
   test(mode + " controls model declarations, direct calls and nested calls", async () => {
     const endpoint = new FakeAgents();
     endpoint.programs.set(program, [["lookup", args]]);
-    const submilli = createSubmilliTools({
+    const submilli = createSubmilliExtension({
       backend: endpoint.backend(), allowTools: ["lookup"],
       // Exercise the default policy for exclusive access.
       ...(mode !== "exclusive" && { toolAccess: mode }),
@@ -53,7 +53,7 @@ for (const mode of ["shared", "exclusive", "strict"] as const) {
       fauxAssistantMessage(fauxToolCall(execute, { code: program }, { id: "via_program" }), { stopReason: "toolUse" }),
       fauxAssistantMessage("Done"),
     ]);
-    const { messages } = await runPi(submilli, customer, undefined, fake);
+    const { messages } = await runPi(submilli, customer, fake);
     const names = visible[0]!;
     assert.ok(names.includes(execute));
     assert.equal(names.includes("lookup"), mode === "shared");
