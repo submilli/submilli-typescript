@@ -3,6 +3,7 @@
 import {
   APIConnectionError,
   APITimeoutError,
+  errorCode,
   IDEMPOTENCY_CODES,
   isRecord,
   RunNotSuspendedError,
@@ -43,12 +44,12 @@ const MAX_IDEMPOTENCY_KEY_BYTES = 120;
  * An `Idempotency-Key` for a harness's own call id, such as a model's tool
  * call id.
  *
- * The id as is when the server accepts it (printable ASCII, 1 to 120 bytes),
+ * The id as is when both backends accept it (visible ASCII, 1 to 120 bytes),
  * otherwise the sha256 hex digest of its UTF-8 bytes. The same id always
  * gives the same key.
  */
 export async function idempotencyKey(callId: string): Promise<string> {
-  if (callId.length > 0 && callId.length <= MAX_IDEMPOTENCY_KEY_BYTES && /^[ -~]+$/.test(callId)) return callId;
+  if (callId.length > 0 && callId.length <= MAX_IDEMPOTENCY_KEY_BYTES && /^[!-~]+$/.test(callId)) return callId;
   const digest = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(callId));
   return Array.from(new Uint8Array(digest), (byte) => byte.toString(16).padStart(2, "0")).join("");
 }
@@ -112,7 +113,10 @@ export class Http {
   constructor(options: SubmilliOptions & { baseURL: string }) {
     const maxRetries = options.maxRetries ?? DEFAULT_MAX_RETRIES;
     if (!Number.isInteger(maxRetries) || maxRetries < 0) throw new RangeError("maxRetries must be 0 or more");
-    this.baseURL = options.baseURL.replace(/\/+$/, "");
+    const { baseURL } = options;
+    let end = baseURL.length;
+    while (end > 0 && baseURL[end - 1] === "/") end--;
+    this.baseURL = baseURL.slice(0, end);
     this.token = options.token;
     this.timeout = options.timeout ?? DEFAULT_TIMEOUT_MS;
     this.maxRetries = maxRetries;
@@ -564,8 +568,8 @@ function shouldRetry(response: Response): boolean {
   if (![502, 503, 504].includes(response.status)) return false;
   // An idempotency refusal is the server's answer, not a transient failure,
   // except `idempotency_in_progress` from an older server while the run is still working.
-  const code = isRecord(response.body) ? response.body.error : undefined;
-  return typeof code !== "string" || code === "idempotency_in_progress" || !IDEMPOTENCY_CODES.has(code);
+  const code = errorCode(response.body);
+  return code === undefined || code === "idempotency_in_progress" || !IDEMPOTENCY_CODES.has(code);
 }
 
 function retryDelay(attempt: number, response: Response | undefined): number {

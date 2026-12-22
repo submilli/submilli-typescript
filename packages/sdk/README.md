@@ -203,7 +203,8 @@ end.
 **Idempotency.** Pass an `idempotencyKey` with every execute that may be retried. When the same
 request reaches the server twice, the program runs once and the retry gets the recorded result.
 `await idempotencyKey(callId)` turns any id, such as a model's tool call id, into a key the
-server accepts: the id itself when it is short printable ASCII, otherwise its sha256.
+server accepts. It preserves 1–120 visible ASCII characters without whitespace and
+uses the SHA-256 digest for all other IDs.
 
 ## Your tools in programs
 

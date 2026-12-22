@@ -34,12 +34,19 @@ export function discoverCustomerTools(
   return declarations;
 }
 
+// Compare the same JSON contract on open, attach and live dispatch. Local
+// TypeBox schemas can include undefined metadata that the wire omits.
+function wireSchema(schema: object): JSONSchema {
+  return JSON.parse(JSON.stringify(inlineRefs({ ...schema })));
+}
+
 function contract(name: string, parameters: object, outputSchema: object | undefined, options: CustomerTools): Declaration {
   const output = mapping(options, name)?.schema ?? outputSchema;
-  const version = options.contractVersions?.[name];
+  const versions = options.contractVersions;
+  const version = versions && Object.hasOwn(versions, name) ? versions[name] : undefined;
   return {
-    name, input_schema: inlineRefs({ ...parameters }),
-    ...(output && { output_schema: inlineRefs({ ...output }) }),
+    name, input_schema: wireSchema(parameters),
+    ...(output && { output_schema: wireSchema(output) }),
     ...(typeof version === "string" && { contract_version: version }),
   };
 }

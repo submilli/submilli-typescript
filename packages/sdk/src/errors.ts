@@ -38,7 +38,7 @@ export class APIStatusError extends SubmilliError {
     super(message ?? `Submilli answered ${status}: ${describe(body)}`);
     this.status = status;
     this.body = body;
-    this.code = field(body, "error") ?? field(body, "code");
+    this.code = errorCode(body);
     this.executionId = field(body, "execution_id");
   }
 }
@@ -158,6 +158,8 @@ export const IDEMPOTENCY_CODES: ReadonlySet<string> = new Set([
   "idempotency_in_progress",
   "idempotency_unavailable",
   "idempotency_key_invalid",
+  "idempotency_key_required",
+  "idempotency_key_reused",
   "idempotency_response_expired",
 ]);
 
@@ -183,7 +185,7 @@ const BY_STATUS: Record<number, StatusErrorClass> = {
 
 /** The error for a refused response, from its status and parsed body. */
 export function statusError(status: number, body: unknown): APIStatusError {
-  const code = field(body, "error") ?? field(body, "code");
+  const code = errorCode(body);
   if (code !== undefined && IDEMPOTENCY_CODES.has(code)) return new IdempotencyError(status, body);
   const known = code === undefined ? undefined : BY_CODE[`${status} ${code}`];
   if (known) return new known(status, body);
@@ -194,6 +196,10 @@ export function statusError(status: number, body: unknown): APIStatusError {
   if (status === 404 && body === "unknown run") return new UnknownRunError(status, body);
   const byStatus = BY_STATUS[status] ?? (status >= 500 ? InternalServerError : APIStatusError);
   return new byStatus(status, body);
+}
+
+export function errorCode(body: unknown): string | undefined {
+  return field(body, "error") ?? field(body, "code");
 }
 
 export function isRecord(value: unknown): value is Record<string, unknown> {

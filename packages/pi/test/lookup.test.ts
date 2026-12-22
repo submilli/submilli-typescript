@@ -29,7 +29,8 @@ async function lookup(
     });
     pi.registerTool({
       name: "lookup", description: "Read an order", label: "Lookup", exposure: "codemode",
-      parameters, outputSchema,
+      parameters: { ...parameters, description: undefined },
+      outputSchema: { ...outputSchema, description: undefined },
       async execute(_id, args) {
         calls++;
         if (args.id !== "42" || scenario === "failed") throw new Error("private failure");
@@ -87,11 +88,15 @@ test("only explicitly approved and callable customer tools are declared", () => 
     getAllTools: () => names.map(name => ({
       name, description: name, parameters: {}, exposure: "direct" as const,
     })) as ReturnType<import("@earendil-works/pi-coding-agent").AgentSession["getAllTools"]>,
-  }, { allowTools: ["lookup", names[1]!, "inactive"] });
+  }, {
+    allowTools: ["lookup", names[1]!, "inactive"],
+    contractVersions: Object.create({ lookup: "inherited" }),
+  });
+  assert.equal(declarations[0]?.contract_version, undefined);
   assert.deepEqual(declarations.map(t => t.name), ["lookup"]);
 });
 
-test("Pi attaches to an existing External Channel session before inference", async () => {
+test("Pi reattaches even when JSON omits undefined schema metadata", async () => {
   const endpoint = new FakeAgents();
   endpoint.programs.set(program, [["lookup", { id: "42" }]]);
   const unrelated = { name: "unrelated", input_schema: true, output_schema: false };

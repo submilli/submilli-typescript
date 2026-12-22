@@ -39,8 +39,8 @@ function decision(view: Json): EntryDecision {
   throw new SubmilliError("invalid External Channel entry decision");
 }
 
-function sequence(view: Json): number {
-  if (typeof view.sequence !== "number" || !Number.isSafeInteger(view.sequence) || view.sequence < 0) {
+function sequence(view: Json, minimum = 0): number {
+  if (typeof view.sequence !== "number" || !Number.isSafeInteger(view.sequence) || view.sequence < minimum) {
     throw new SubmilliError("invalid External Channel sequence");
   }
   return view.sequence;
@@ -128,7 +128,7 @@ export function agents({ space, channel, ...options }: AgentsOptions): Backend<A
     // Reporting completion advances the sequence exactly once. An exact
     // replay must send the precondition from before that transition.
     let finishAt = isRecord(view.completion) && !view.completion.expired
-      ? sequence(view.completion) - 1 : undefined;
+      ? sequence(view.completion, 1) - 1 : undefined;
 
     function get(suffix: string, opts?: RequestOptions, query: [string, string][] = []) {
       return http.send({ method: "GET", path: path + suffix, query, retryable: true, signal: opts?.signal });
@@ -137,13 +137,17 @@ export function agents({ space, channel, ...options }: AgentsOptions): Backend<A
     // SUB-1782 / SUB-1776: execution and callback envelopes carry the updated
     // session sequence alongside the common run fields. Never guess a sequence.
     function runState(body: Json, executionId?: string): RunState {
-      if (body.session_id !== id || typeof body.execution_id !== "string" ||
+      if (body.session_id !== id || typeof body.execution_id !== "string" || !body.execution_id ||
           (executionId && body.execution_id !== executionId)) {
         throw new SubmilliError("invalid External Channel execution response");
       }
-      if (body.status === undefined || body.status === "finished") validateResult(body);
-      if (body.status === "completed" && isRecord(body.response)) validateResult(body.response);
+      // Cancellation is terminal. Keep its sequence for finish() even though
+      // readRunState throws. Approval and reconciliation still need resolution.
+      if (body.status === "cancelled") expected = Math.max(expected, sequence(body));
       const state = checkRun(readRunState(body), id, executionId);
+      if (state.status === "finished") {
+        validateResult(body.status === "completed" && isRecord(body.response) ? body.response : body);
+      }
       expected = Math.max(expected, sequence(body));
       return state;
     }
@@ -203,7 +207,7 @@ export function agents({ space, channel, ...options }: AgentsOptions): Backend<A
       finish: (outcome, opts) => queue.write(id, opts.signal, async () => {
         const before = finishAt ?? expected;
         const finished = await post(path + "/finish", { expected_sequence: before, outcome }, opts.idempotencyKey, opts.signal);
-        expected = sequence(finished);
+        expected = sequence(finished, 1);
         finishAt = before;
       }),
     };

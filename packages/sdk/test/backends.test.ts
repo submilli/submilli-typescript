@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import {
-  ConflictError, IdempotencyError, RunStateError, runtime, toolResult, type Backend, type PendingCall,
+  agents, ConflictError, IdempotencyError, RunStateError, runtime, toolResult, type Backend, type PendingCall,
 } from "@submilli/sdk";
 import { FakeAgents } from "./fake-agents.ts";
 import { FakeServer, SERVER, TOKEN } from "./fake-server.ts";
@@ -259,4 +259,43 @@ test("Agents rejects malformed terminal responses and preserves explicit null", 
   assert.equal(ok.result, null);
   server.runs.set("r", { ...ids, status: "stuck" });
   await assert.rejects(session.retrieve("r"), e => e instanceof RunStateError && !e.message.includes("/v1/runs"));
+});
+
+test("Agents idempotency refusals use the native code and fail without retrying", async () => {
+  for (const [status, code] of [[400, "idempotency_key_required"], [503, "idempotency_unavailable"]] as const) {
+    let requests = 0;
+    const backend = agents({
+      space: "acme", channel: "orders", token: TOKEN, baseURL: SERVER,
+      fetch: async () => {
+        requests++;
+        return Response.json({ code }, { status, headers: { "retry-after": "0" } });
+      },
+    });
+    await assert.rejects(backend.open(open), e => e instanceof IdempotencyError && e.code === code);
+    assert.equal(requests, 1);
+  }
+});
+
+test("Agents cannot replay a completion at sequence zero", async () => {
+  const server = new FakeAgents();
+  server.entry.completion = { sequence: 0, expired: false };
+  await assert.rejects(server.backend().open(open), /invalid External Channel sequence/);
+});
+
+test("Agents preserves a completed envelope without a retained result as a run state error", async () => {
+  const server = new FakeAgents();
+  const session = await server.backend().open(open);
+  server.runs.set("r", {
+    session_id: session.id, execution_id: "r", status: "completed", response: { status: "expired" },
+  });
+  await assert.rejects(session.retrieve("r"), e => e instanceof RunStateError && e.status === "completed");
+});
+
+test("Agents can finish a cancelled job on the same handle", async () => {
+  const server = new FakeAgents();
+  const session = await server.backend().open(open);
+  server.stopped = "cancelled";
+  await assert.rejects(session.run("program", run), e => e instanceof RunStateError && e.status === "cancelled");
+  await session.finish("cancelled", { idempotencyKey: "finish" });
+  assert.deepEqual(server.requests.at(-1)?.body, { expected_sequence: 2, outcome: "cancelled" });
 });

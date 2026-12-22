@@ -63,7 +63,7 @@ export class FakeAgents {
     if (method === "POST" && (route === "/execute" || route === "/entry") && key) {
       const code = route === "/entry" ? "entry" : String(body.code);
       if (this.keys.has(key)) {
-        if (this.keys.get(key) !== code) return error(409, "idempotency_conflict");
+        if (this.keys.get(key) !== code) return error(409, "idempotency_key_reused");
         return state(this.runs.get(key)!);
       }
       if (body.expected_sequence !== this.sequence) return error(409, "stale");
