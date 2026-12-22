@@ -29,16 +29,16 @@ export class APIStatusError extends SubmilliError {
   readonly status: number;
   /** The parsed JSON body, or the text when it is not JSON. */
   readonly body: unknown;
-  /** The body's `error` field, when there is one, such as `unknown_run`. */
+  /** The Runtime `error` or Agents `code` field, such as `unknown_run`. */
   readonly code: string | undefined;
   /** The run the refusal concerns, when the body names one. */
   readonly executionId: string | undefined;
 
   constructor(status: number, body: unknown, message?: string) {
-    super(message ?? `submilli-server answered ${status}: ${describe(body)}`);
+    super(message ?? `Submilli answered ${status}: ${describe(body)}`);
     this.status = status;
     this.body = body;
-    this.code = field(body, "error");
+    this.code = field(body, "error") ?? field(body, "code");
     this.executionId = field(body, "execution_id");
   }
 }
@@ -108,7 +108,9 @@ export class IdempotencyError extends APIStatusError {
 // What each status without a result means, as servers with
 // `durable_execution` report them in a run's lifecycle view.
 const RUN_STATES: Record<string, string> = {
-  stuck: "it stopped, and waits to be recovered with POST /v1/runs/{run}/recover",
+  stuck: "it stopped and requires recovery before it can continue",
+  approval_required: "it needs an authorized approval before execution can continue",
+  reconciliation_required: "the caller must resolve an uncertain effect before continuing",
   cancelled: "it was cancelled before it finished",
   aborted: "it ended before the program started",
   indeterminate: "it was interrupted, and its outcome is unknown",
@@ -128,21 +130,17 @@ const RUN_STATES: Record<string, string> = {
 export class RunStateError extends SubmilliError {
   readonly executionId: string;
   readonly sessionId: string;
-  /** The run's `status`, such as `stuck`. */
+  /** The SDK status. A suspended policy approval is reported as `approval_required`. */
   readonly status: string;
   /** Why, when the server says, such as `credentials_unavailable`. */
   readonly reason: string | undefined;
   /** The run as the server sent it, with lifecycle metadata such as `revision`. */
   readonly body: Record<string, unknown>;
 
-  constructor(body: Record<string, unknown>) {
+  constructor(body: Record<string, unknown>, status: string = String(body.status ?? "")) {
     const executionId = String(body.execution_id ?? "");
-    const status = String(body.status ?? "");
     const reason = typeof body.reason === "string" ? body.reason : undefined;
-    const meaning = (RUN_STATES[status] ?? "this version of the SDK does not know that status").replace(
-      "{run}",
-      executionId,
-    );
+    const meaning = RUN_STATES[status] ?? "this version of the SDK does not know that status";
     super(
       `run ${executionId} is ${status}${reason ? ` (${reason})` : ""} and has no result to return: ${meaning}`,
     );
@@ -185,7 +183,7 @@ const BY_STATUS: Record<number, StatusErrorClass> = {
 
 /** The error for a refused response, from its status and parsed body. */
 export function statusError(status: number, body: unknown): APIStatusError {
-  const code = field(body, "error");
+  const code = field(body, "error") ?? field(body, "code");
   if (code !== undefined && IDEMPOTENCY_CODES.has(code)) return new IdempotencyError(status, body);
   const known = code === undefined ? undefined : BY_CODE[`${status} ${code}`];
   if (known) return new known(status, body);

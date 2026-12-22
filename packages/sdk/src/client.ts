@@ -16,6 +16,7 @@ import {
   readLastRun,
   readPrompt,
   readRunState,
+  toolDeclaration,
   toolResultJSON,
   type BlueprintPrompt,
   type CreatedSession,
@@ -100,52 +101,22 @@ interface Response {
   retryAfter: string | null;
 }
 
-/**
- * The HTTP API of one submilli-server, for one API token.
- *
- * ```ts
- * const client = new Submilli();
- * const session = await client.sessions.create("research", { variables: { userId: "u_ada" } });
- * const result = await client.sessions.run(session.id, code, { idempotencyKey: "call-1" });
- * ```
- */
-export class Submilli {
+/** Authenticated transport shared by both protocols. */
+export class Http {
   readonly baseURL: string;
-  readonly sessions: Sessions;
-  readonly runs: Runs;
-  readonly blueprints: Blueprints;
   private readonly token: string | undefined;
   private readonly timeout: number;
   private readonly maxRetries: number;
   private readonly fetcher: typeof fetch;
 
-  constructor(options: SubmilliOptions = {}) {
+  constructor(options: SubmilliOptions & { baseURL: string }) {
     const maxRetries = options.maxRetries ?? DEFAULT_MAX_RETRIES;
     if (!Number.isInteger(maxRetries) || maxRetries < 0) throw new RangeError("maxRetries must be 0 or more");
-    this.baseURL = (options.baseURL ?? env("SUBMILLI_SERVER") ?? DEFAULT_BASE_URL).replace(/\/+$/, "");
-    this.token = options.token ?? env("SUBMILLI_SERVER_TOKEN");
+    this.baseURL = options.baseURL.replace(/\/+$/, "");
+    this.token = options.token;
     this.timeout = options.timeout ?? DEFAULT_TIMEOUT_MS;
     this.maxRetries = maxRetries;
     this.fetcher = options.fetch ?? globalThis.fetch.bind(globalThis);
-    this.sessions = new Sessions(this);
-    this.runs = new Runs(this);
-    this.blueprints = new Blueprints(this);
-  }
-
-  /**
-   * `POST /v1/execute`: run one program in a session that ends when it returns.
-   *
-   * An unknown Blueprint or invalid variables come back as the result's
-   * `error`, not as an exception. One-off runs have no application tools.
-   */
-  async execute(
-    blueprint: string,
-    code: string,
-    options: { variables?: Record<string, string>; secrets?: Record<string, string> } & RequestOptions = {},
-  ): Promise<ExecuteResult> {
-    const body: Record<string, unknown> = { blueprint, code, variables: options.variables ?? {} };
-    if (options.secrets && Object.keys(options.secrets).length > 0) body.secrets = options.secrets;
-    return readExecuteResult(object(await this.send({ method: "POST", path: "/v1/execute", body, signal: options.signal })));
   }
 
   /** @internal */
@@ -161,6 +132,7 @@ export class Submilli {
     if (request.body !== undefined) headers["Content-Type"] = "application/json";
     const attempts = 1 + (request.retryable ? this.maxRetries : 0);
     for (let attempt = 0; ; attempt++) {
+      request.signal?.throwIfAborted();
       const last = attempt === attempts - 1;
       let response: Response | undefined;
       try {
@@ -201,6 +173,49 @@ export class Submilli {
   }
 }
 
+/**
+ * The HTTP API of one submilli-server, for one API token.
+ *
+ * ```ts
+ * const client = new Submilli();
+ * const session = await client.sessions.create("research", { variables: { userId: "u_ada" } });
+ * const result = await client.sessions.run(session.id, code, { idempotencyKey: "call-1" });
+ * ```
+ */
+export class Submilli extends Http {
+  readonly sessions: Sessions;
+  readonly runs: Runs;
+  readonly blueprints: Blueprints;
+
+  constructor(options: SubmilliOptions = {}) {
+    const token = options.token ?? env("SUBMILLI_SERVER_TOKEN");
+    super({
+      ...options,
+      baseURL: options.baseURL ?? env("SUBMILLI_SERVER") ?? DEFAULT_BASE_URL,
+      ...(token !== undefined && { token }),
+    });
+    this.sessions = new Sessions(this);
+    this.runs = new Runs(this);
+    this.blueprints = new Blueprints(this);
+  }
+
+  /**
+   * `POST /v1/execute`: run one program in a session that ends when it returns.
+   *
+   * An unknown Blueprint or invalid variables come back as the result's
+   * `error`, not as an exception. One-off runs have no application tools.
+   */
+  async execute(
+    blueprint: string,
+    code: string,
+    options: { variables?: Record<string, string>; secrets?: Record<string, string> } & RequestOptions = {},
+  ): Promise<ExecuteResult> {
+    const body: Record<string, unknown> = { blueprint, code, variables: options.variables ?? {} };
+    if (options.secrets && Object.keys(options.secrets).length > 0) body.secrets = options.secrets;
+    return readExecuteResult(object(await this.send({ method: "POST", path: "/v1/execute", body, signal: options.signal })));
+  }
+}
+
 /** Sessions: a Blueprint bound to variables and secrets, where programs run one after another. */
 export class Sessions {
   private readonly client: Submilli;
@@ -225,7 +240,7 @@ export class Sessions {
   ): Promise<CreatedSession> {
     const body: Record<string, unknown> = { blueprint, variables: options.variables ?? {} };
     if (options.secrets && Object.keys(options.secrets).length > 0) body.secrets = options.secrets;
-    if (options.tools && options.tools.length > 0) body.tools = options.tools;
+    if (options.tools && options.tools.length > 0) body.tools = options.tools.map(toolDeclaration);
     // Not retried: a lost answer would leave a session nobody holds.
     const created = object(await this.client.send({ method: "POST", path: "/v1/sessions", body, signal: options.signal }));
     return {
@@ -423,54 +438,72 @@ export class Runs {
       maxPollInterval?: number;
     } & RequestOptions = {},
   ): Promise<ExecuteResult> {
-    const { onToolCall, signal } = options;
-    const initialDelay = options.pollInterval ?? 100;
-    const maxPollInterval = options.maxPollInterval ?? 2000;
-    let delay = initialDelay;
-    // Recovery can expose an unanswered call again if a resume was delivered
-    // but not committed. Resend its answer without repeating the host effect.
-    const answered = new Map<string, { call: PendingCall; result: ToolResult }>();
-    while (state.status !== "finished") {
-      if (state.status !== "suspended") {
-        await sleep(delay, signal);
-        delay = Math.min(delay * 2, maxPollInterval);
-        state = await this.retrieve(state.executionId, { signal });
+    return completeRun(this, state, options);
+  }
+}
+
+export type Answers = Map<string, { call: PendingCall; result: ToolResult }>;
+
+/** Advance either protocol through the same polling and callback loop. */
+export async function completeRun(
+  runs: Pick<Runs, "retrieve" | "resume">,
+  state: RunState,
+  options: RequestOptions & { onToolCall?: ToolCallHandler; pollInterval?: number; maxPollInterval?: number },
+  answered: Answers = new Map(),
+): Promise<ExecuteResult> {
+  const { onToolCall, signal } = options;
+  const initialDelay = options.pollInterval ?? 100;
+  const maxPollInterval = options.maxPollInterval ?? 2000;
+  let delay = initialDelay;
+  // Recovery can expose an unanswered call again if a resume was delivered
+  // but not committed. Resend its answer without repeating the host effect.
+  while (state.status !== "finished") {
+    if (state.status !== "suspended") {
+      await sleep(delay, signal);
+      delay = Math.min(delay * 2, maxPollInterval);
+      state = await runs.retrieve(state.executionId, { signal });
+      continue;
+    }
+    const results: ToolResult[] = [];
+    for (const call of state.calls) {
+      signal?.throwIfAborted();
+      const previous = answered.get(call.callId);
+      if (previous) {
+        if (previous.call.tool !== call.tool || JSON.stringify(previous.call.args) !== JSON.stringify(call.args)) {
+          throw new SubmilliError(`run changed the tool or arguments of call '${call.callId}'`);
+        }
+        results.push(previous.result);
         continue;
       }
       if (!onToolCall) {
         throw new SubmilliError(
-          `run ${state.executionId} called the application's tool '${state.calls[0]?.tool}', ` +
+          `run ${state.executionId} called the application's tool '${call.tool}', ` +
             "and no onToolCall was given to answer it",
         );
       }
-      const results: ToolResult[] = [];
-      for (const call of state.calls) {
-        const previous = answered.get(call.callId);
-        if (previous) {
-          if (previous.call.tool !== call.tool || JSON.stringify(previous.call.args) !== JSON.stringify(call.args)) {
-            throw new SubmilliError(`run changed the tool or arguments of call '${call.callId}'`);
-          }
-          results.push(previous.result);
-          continue;
-        }
-        const result = await onToolCall(call);
-        if (!isRecord(result) || result.callId !== call.callId) {
-          throw new SubmilliError(`onToolCall must return a ToolResult for call '${call.callId}'`);
-        }
-        answered.set(call.callId, { call, result });
-        results.push(result);
+      // The host can mutate arguments or reuse its output object. Keep the
+      // original call and the exact JSON answer for any later replay.
+      const reply = await onToolCall(structuredClone(call));
+      if (!isRecord(reply) || reply.callId !== call.callId) {
+        throw new SubmilliError(`onToolCall must return a ToolResult for call '${call.callId}'`);
       }
-      try {
-        state = await this.resume(state.executionId, results, { signal });
-      } catch (error) {
-        // A call timed out, or another attempt answered it: look again.
-        if (!(error instanceof RunNotSuspendedError || error instanceof UnknownCallError)) throw error;
-        state = await this.retrieve(state.executionId, { signal });
-      }
-      delay = initialDelay;
+      const result: ToolResult = reply.ok
+        ? { callId: call.callId, ok: true, value: JSON.parse(JSON.stringify({ value: reply.value })).value }
+        : { callId: call.callId, ok: false, kind: reply.kind, message: reply.message };
+      answered.set(call.callId, { call, result });
+      results.push(result);
     }
-    return state;
+    signal?.throwIfAborted();
+    try {
+      state = await runs.resume(state.executionId, results, { signal });
+    } catch (error) {
+      // A call timed out, or another attempt answered it: look again.
+      if (!(error instanceof RunNotSuspendedError || error instanceof UnknownCallError)) throw error;
+      state = await runs.retrieve(state.executionId, { signal });
+    }
+    delay = initialDelay;
   }
+  return state;
 }
 
 /** What a model needs to write programs for one Blueprint. */
@@ -541,10 +574,10 @@ function retryDelay(attempt: number, response: Response | undefined): number {
   return Math.min(500 * 2 ** attempt, 8000) * (0.75 + Math.random() / 2);
 }
 
-function object(response: Response): Record<string, unknown> {
+export function object(response: Response): Record<string, unknown> {
   if (!response.ok) throw statusError(response.status, response.body);
   if (!isRecord(response.body)) {
-    throw new SubmilliError(`expected a JSON object from submilli-server, got: ${response.text.slice(0, 200)}`);
+    throw new SubmilliError(`expected a JSON object from Submilli, got: ${response.text.slice(0, 200)}`);
   }
   return response.body;
 }
@@ -573,7 +606,8 @@ function parse(text: string): unknown {
   }
 }
 
-function seg(value: string): string {
+export function seg(value: string): string {
+  if (!value || value === "." || value === "..") throw new RangeError("invalid path segment");
   return encodeURIComponent(value);
 }
 
@@ -597,7 +631,7 @@ function sleep(ms: number, signal: AbortSignal | undefined): Promise<void> {
   });
 }
 
-function packageDocsBatch(response: Response): PackageDocsEntry[] {
+export function packageDocsBatch(response: Response): PackageDocsEntry[] {
   const body = object(response);
   if (!Array.isArray(body.results)) throw new SubmilliError("expected docs results array");
   return body.results.map((entry: unknown) => {

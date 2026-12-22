@@ -1,5 +1,100 @@
 # @submilli/sdk
 
+Use a shared TypeScript session API with Submilli Runtime or Agents. The
+existing `new Submilli()` Server client remains available. The SDK uses
+`fetch` and WebCrypto and has no runtime dependencies.
+
+## Choose a backend
+
+```ts
+import { runtime, agents, toolResult } from "@submilli/sdk";
+
+const backend = runtime({ blueprint: "research" });
+// To use an External Channel instead, supply the authenticated opener.
+// const backend = agents({ baseURL, token, space: "acme", channel: "orders" });
+
+const session = await backend.open({
+  deliveryId: "delivery-123",
+  input: { type: "check_order", data: { orderId: "42" } },
+  prompt: "Check order 42",
+  tools: [{
+    name: "lookup",
+    description: "Read an order",
+    input_schema: { type: "object", properties: { id: { type: "string" } }, required: ["id"] },
+    output_schema: { type: "number" },
+  }],
+});
+
+if (session.entry.kind !== "selected") {
+  const result = await session.run(
+    'import tools from "@tools"; function main(): string { return String(tools.lookup({id:"42"})); }',
+    {
+      idempotencyKey: "run-1",
+      onToolCall(call) {
+        if (call.tool !== "lookup") return toolResult.denied(call.callId, "Unavailable");
+        return toolResult.success(call.callId, 45);
+      },
+    },
+  );
+  console.log(result.result);
+}
+```
+
+The host retains the task, credentials and handlers. Both backends accept
+variables, secrets and tool declarations. Runtime sends the Blueprint and
+bindings to Server. It always reports `unbound` and cannot safely retry
+session creation after a lost response. Agents requires a typed input or
+nonempty prompt. It opens with the delivery ID as the idempotency key and
+pins the input, prompt and approved contracts. Use stable, unique visible
+ASCII keys without whitespace. Never reuse a delivery key for a different task.
+
+Opening runs no program or model. An Agents session can return `unbound`,
+`incompatible` or `selected` with a pinned Function name, revision and stage.
+Call `session.invokeEntry({ idempotencyKey, onToolCall })` explicitly on a
+selected Agents session before executing another program. The backend uses the
+original arguments. The host owns trial review and any decision to use a model.
+A denial, pending approval or uncertain effect requires resolution before
+continuing. Finish an Agents job with `session.finish(outcome, { idempotencyKey })`
+using `success`, `inconclusive`, `failure` or `cancelled`. Runtime sessions
+instead provide `delete()` and `rebind(secrets)`.
+
+### Session operations
+
+- `backend.attach(id)` reconnects to an existing session. Use the original
+  backend configuration, including the matching Blueprint on Runtime.
+- `instructions()` returns the execution prompt and tool descriptions.
+  Agents also returns trusted `system` instructions separately from user input.
+- `searchPackages(query)`, `packageDocs(names)`, `builtins()`,
+  `builtinDocs(names)` and `lastRun()` use the bound execution environment.
+- `run(code, options)` drives polling and callbacks. For manual control use
+  `execute(code, options)`, `retrieve(executionId)` and
+  `resume(executionId, replies)`. Supply a stable execution key on every
+  start. Writes are serialized per session within one backend instance.
+- Pass `signal` to stop local waiting. Remote execution can continue. Retry
+  with the original key. The same session handle remembers answered callbacks
+  during an interrupted run. Hosts with side effects must persist receipts
+  across restarts and handle uncertain outcomes. The SDK cannot undo an effect.
+- Failed or denied programs return results. A run awaiting approval or
+  reconciliation raises `RunStateError` with its status and response. A stale
+  Agents sequence raises a conflict. Reattach and reconcile before proceeding.
+
+### Agents protocol status
+
+Session open, read and finish follow the native External Channel API.
+Execution and discovery are **preview** operations tested with the
+[Agents fixture](test/fake-agents.ts). Live compatibility awaits SUB-1782,
+SUB-1776, SUB-2786 and the end-to-end verification in SUB-2791.
+
+The proposed routes start at `/v1/sessions/{id}/external`. POST `/execute`
+or `/entry` takes the current `expected_sequence` and an idempotency header.
+Only execute takes `code`. GET `/runs/{executionId}` polls. POST
+`/runs/{executionId}/resume` submits `results` keyed by call ID. Each response
+combines the Server run fields with the updated session `sequence`. GET
+`/last-run` returns 204 before any program. GET `/prompt`, `/packages/search`,
+`/packages/docs`, `/builtins` and `/builtins/docs` use Server discovery shapes.
+
+## Original Server client
+
 The TypeScript SDK for [submilli-server](https://github.com/submilli/submilli-runtime). It runs
 TypeScript programs under a Blueprint's policy, on behalf of a user, from any JavaScript
 harness: an agent framework, a job queue, or a script.

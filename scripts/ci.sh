@@ -55,11 +55,12 @@ npm pack --workspaces --pack-destination "$scratch/packs" >/dev/null 2>&1
   npm init -y >/dev/null
   npm pkg set type=module
   npm install --no-audit --no-fund ../packs/submilli-sdk-*.tgz ../packs/submilli-ai-sdk-*.tgz \
-    ../packs/submilli-mastra-*.tgz ai @mastra/core >/dev/null
+    ../packs/submilli-mastra-*.tgz ../packs/submilli-pi-*.tgz ai @mastra/core @earendil-works/pi-coding-agent@1.10.0 >/dev/null
   node -e 'import("@submilli/sdk").then((m) => { if (!m.Submilli) process.exit(1) })'
   node -e 'import("@submilli/ai-sdk").then((m) => { if (!m.submilliTools) process.exit(1) })'
   node -e 'import("@submilli/mastra").then((m) => { if (!m.createSubmilliTools) process.exit(1) })'
-  for pack in ../packs/submilli-ai-sdk-*.tgz ../packs/submilli-mastra-*.tgz; do
+  node -e 'import("@submilli/pi").then((m) => { if (!m.createSubmilliTools) process.exit(1) })'
+  for pack in ../packs/submilli-ai-sdk-*.tgz ../packs/submilli-mastra-*.tgz ../packs/submilli-pi-*.tgz; do
     tar -xOzf "$pack" package/package.json |
       node -e 'let s="";process.stdin.on("data",(d)=>s+=d).on("end",()=>{const v=JSON.parse(s).dependencies["@submilli/sdk"];if(!/^\^\d/.test(v)){console.error(`@submilli/sdk dependency is ${v}`);process.exit(1)}})'
   done

@@ -1,7 +1,7 @@
 {
   "name": "@submilli/sdk",
-  "version": "0.1.1",
-  "description": "The TypeScript SDK for submilli-server's HTTP API: sessions, runs, application tools, and typed errors.",
+  "version": "0.1.2",
+  "description": "TypeScript sessions, code execution and application tools for Submilli Runtime and Agents.",
   "keywords": [
     "submilli",
     "code-mode",

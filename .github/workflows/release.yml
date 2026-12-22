@@ -1,7 +1,7 @@
 name: Release
 
 # Each package is released on its own tag: `sdk-v0.1.0` publishes @submilli/sdk,
-# `ai-sdk-v0.1.0` @submilli/ai-sdk, `mastra-v0.1.0` @submilli/mastra, with npm
+# `ai-sdk-v0.1.0` @submilli/ai-sdk, `mastra-v0.1.0` @submilli/mastra, `pi-v0.1.0` @submilli/pi, with npm
 # provenance. Release @submilli/sdk before an integration that needs it.
 #
 # Publishing authenticates through npm trusted publishing (OIDC): each package's
@@ -10,7 +10,7 @@ name: Release
 # release tags (`*-v*`) deploy.
 on:
   push:
-    tags: ["sdk-v*", "ai-sdk-v*", "mastra-v*"]
+    tags: ["sdk-v*", "ai-sdk-v*", "mastra-v*", "pi-v*"]
 
 permissions:
   contents: read

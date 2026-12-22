@@ -68,13 +68,14 @@ jobs:
         run: |
           cd "$RUNNER_TEMP" && mkdir app && cd app && npm init -y >/dev/null
           npm pkg set type=module
-          npm install ../packs/submilli-sdk-*.tgz ../packs/submilli-ai-sdk-*.tgz ../packs/submilli-mastra-*.tgz ai @mastra/core
+          npm install ../packs/submilli-sdk-*.tgz ../packs/submilli-ai-sdk-*.tgz ../packs/submilli-mastra-*.tgz ../packs/submilli-pi-*.tgz ai @mastra/core @earendil-works/pi-coding-agent@1.10.0
           node -e 'import("@submilli/sdk").then((m) => { if (!m.Submilli) process.exit(1) })'
           node -e 'import("@submilli/ai-sdk").then((m) => { if (!m.submilliTools) process.exit(1) })'
           node -e 'import("@submilli/mastra").then((m) => { if (!m.createSubmilliTools) process.exit(1) })'
+          node -e 'import("@submilli/pi").then((m) => { if (!m.createSubmilliTools) process.exit(1) })'
       - name: "The integrations depend on @submilli/sdk from npm, not the workspace"
         run: |
-          for pack in "$RUNNER_TEMP"/packs/submilli-ai-sdk-*.tgz "$RUNNER_TEMP"/packs/submilli-mastra-*.tgz; do
+          for pack in "$RUNNER_TEMP"/packs/submilli-ai-sdk-*.tgz "$RUNNER_TEMP"/packs/submilli-mastra-*.tgz "$RUNNER_TEMP"/packs/submilli-pi-*.tgz; do
             tar -xOzf "$pack" package/package.json \
               | node -e 'let s="";process.stdin.on("data",(d)=>s+=d).on("end",()=>{const v=JSON.parse(s).dependencies["@submilli/sdk"];if(!/^\^\d/.test(v)){console.error(v);process.exit(1)}})'
           done
