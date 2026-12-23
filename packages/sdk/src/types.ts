@@ -1,6 +1,6 @@
 // What the server sends back, and what a harness sends it, as typed values.
 
-import { isRecord, RunStateError } from "./errors.ts";
+import { isRecord, RunStateError, SubmilliError } from "./errors.ts";
 
 /** A JSON Schema, as an object. */
 export type JSONSchema = Record<string, unknown>;
@@ -18,6 +18,30 @@ export interface ToolDeclaration {
   input_schema: JSONSchema;
   description?: string;
   output_schema?: JSONSchema;
+}
+
+/** An External Channel can also pin a semantic version for each customer tool. */
+export interface SessionTool extends ToolDeclaration {
+  contract_version?: string;
+}
+
+/** Agents can pin boolean JSON Schemas in addition to the object schemas declared by SDK tools. */
+export interface PinnedTool {
+  name: string;
+  input_schema: JSONSchema | boolean;
+  output_schema?: JSONSchema | boolean;
+  contract_version?: string;
+}
+
+// Project fields explicitly. A structurally compatible host object can carry
+// local credentials, handlers or provider metadata beside the declaration.
+export function toolDeclaration(tool: ToolDeclaration): ToolDeclaration {
+  const { name, description, input_schema, output_schema } = tool;
+  return {
+    name, input_schema,
+    ...(description !== undefined && { description }),
+    ...(output_schema !== undefined && { output_schema }),
+  };
 }
 
 /** A session `sessions.create` opened. */
@@ -197,18 +221,14 @@ export function readExecuteResult(body: Record<string, unknown>): ExecuteResult 
  * durable run that is `stuck`, and for a status this SDK does not know.
  */
 export function readRunState(body: Record<string, unknown>): RunState {
+  if (body.status === null || (body.status === "completed" && isRecord(body.response) && body.response.status === null)) {
+    throw new SubmilliError("invalid null run status");
+  }
   const status = body.status ?? "finished";
   const executionId = String(body.execution_id ?? "");
   const sessionId = String(body.session_id ?? "");
   if (status === "suspended") {
-    const calls = (Array.isArray(body.calls) ? body.calls : []).filter(isRecord).map(
-      (call): PendingCall => ({
-        callId: String(call.call_id),
-        tool: String(call.tool),
-        args: isRecord(call.args) ? call.args : {},
-        executionId,
-      }),
-    );
+    const calls = pendingTools(body, executionId);
     return { status, executionId, sessionId, calls };
   }
   if (status === "running" || status === "queued") return { status, executionId, sessionId };
@@ -218,6 +238,24 @@ export function readRunState(body: Record<string, unknown>): RunState {
     return readExecuteResult({ execution_id: executionId, session_id: sessionId, ...response });
   }
   throw new RunStateError(body);
+}
+
+// A suspended Runtime run can also be awaiting a policy approval. A tool
+// answer to that call would settle it as denied. Check the entire batch first.
+function pendingTools(body: Record<string, unknown>, executionId: string): PendingCall[] {
+  const calls = body.calls;
+  if (!Array.isArray(calls) || !calls.length) throw new SubmilliError("missing suspended calls");
+  if (calls.some(call => isRecord(call) && (call.kind === "approval" || "approval" in call))) {
+    throw new RunStateError(body, "approval_required");
+  }
+  return calls.map(call => {
+    if (!isRecord(call) || (call.kind !== undefined && call.kind !== "tool") ||
+        typeof call.call_id !== "string" || !call.call_id ||
+        typeof call.tool !== "string" || !call.tool || !isRecord(call.args)) {
+      throw new SubmilliError("invalid suspended tool call");
+    }
+    return { callId: call.call_id, tool: call.tool, args: call.args, executionId };
+  });
 }
 
 export function readLastRun(body: Record<string, unknown>): LastRun {

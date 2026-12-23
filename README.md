@@ -9,7 +9,8 @@ This repository holds the TypeScript packages for it:
 | --- | --- |
 | [`@submilli/ai-sdk`](packages/ai-sdk#readme) | The [Vercel AI SDK](https://ai-sdk.dev): lets your agent execute TypeScript code in Submilli's runtime, and call your existing AI SDK tools from it |
 | [`@submilli/mastra`](packages/mastra#readme) | [Mastra](https://mastra.ai) agents: the same, with a session per memory thread and approvals through Mastra's suspend and resume |
-| [`@submilli/sdk`](packages/sdk#readme) | Any JavaScript harness: the HTTP API of submilli-server, typed |
+| [`@submilli/pi`](packages/pi#readme) | Embedded Pi coding agents using Runtime or an Agents External Channel (preview) |
+| [`@submilli/sdk`](packages/sdk#readme) | Shared Runtime and Agents sessions for JavaScript harnesses |
 
 [Docs](https://submilli.ai/docs/) ·
 [Connect Vercel AI SDK](https://submilli.ai/docs/tutorials/connect-vercel-ai-sdk/) ·
@@ -70,12 +71,12 @@ const agent = new Agent({ id: "researcher", name: "Researcher", instructions, mo
 
 Submilli is young and moving quickly. Breaking changes are recorded in the
 [`@submilli/ai-sdk`](packages/ai-sdk/CHANGELOG.md), [`@submilli/mastra`](packages/mastra/CHANGELOG.md),
-and [`@submilli/sdk`](packages/sdk/CHANGELOG.md) changelogs. To talk with us, email
+[`@submilli/pi`](packages/pi/CHANGELOG.md) and [`@submilli/sdk`](packages/sdk/CHANGELOG.md) changelogs. To talk with us, email
 [hello@submilli.ai](mailto:hello@submilli.ai).
 
 ## Development
 
-This repository is an npm workspace. In the workspace, `@submilli/ai-sdk` and
+This repository is an npm workspace. In the workspace, `@submilli/ai-sdk`, `@submilli/pi` and
 `@submilli/mastra` use `packages/sdk` directly. When published, they depend on `@submilli/sdk`
 from npm.
 
@@ -112,12 +113,12 @@ To release a package, bump its `package.json` version and changelog on `main`, t
 tag that matches the version:
 
 ```sh
-git tag sdk-v0.1.0 && git push origin sdk-v0.1.0     # or ai-sdk-v0.1.0, mastra-v0.1.0
+git tag sdk-v0.1.0 && git push origin sdk-v0.1.0     # or ai-sdk-v0.1.0, mastra-v0.1.0, pi-v0.1.0
 ```
 
 `.github/workflows/release.yml` checks that the tag matches the version, builds, tests the
 package, and publishes it to npm with provenance from the `npm` environment. Release
-`@submilli/sdk` before an `@submilli/ai-sdk` or `@submilli/mastra` version that depends on it.
+`@submilli/sdk` before an integration version that depends on it.
 
 The workflow authenticates through npm trusted publishing: each package's settings on
 npmjs.com name this repository, `release.yml`, and the `npm` environment as its trusted

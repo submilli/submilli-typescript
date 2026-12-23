@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- `idempotencyKey()` now hashes IDs containing spaces for compatibility with Agents. Keep the original key when retrying an existing Runtime request across this upgrade.
+
+- SUB-2783 adds Runtime and Agents session backends alongside the existing Server client. The Agents execution protocol is provisional.
+
 Release coordination: publish the updated core SDK before its integrations and raise their SDK dependency minimums to that release. These PRs do not publish packages.
 
 - SUB-2074: Fetch package documentation in one ordered batch. The SDK adds `packageDocsBatch(id, names)` on blueprints and sessions; `packageDocs(id, name)` retains its existing GET endpoint and behavior. Agent documentation tools now take `names: string[]`. Batch calls require a server with SUB-2074 support.

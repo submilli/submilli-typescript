@@ -1,4 +1,4 @@
-// The TypeScript SDK for submilli-server's HTTP API.
+// Submilli Runtime and Agents. The original Server client remains available.
 //
 // ```ts
 // import { Submilli } from "@submilli/sdk";
@@ -51,11 +51,17 @@ export {
   type PackageDocs,
   type PackageDocsEntry,
   type PendingCall,
+  type PinnedTool,
   type RunError,
   type RunningRun,
   type RunState,
   type SuspendedRun,
+  type SessionTool,
   type ToolDeclaration,
   type ToolResult,
 } from "./types.ts";
 export { VERSION } from "./version.ts";
+
+export { runtime, type RuntimeSession } from "./runtime.ts";
+export { agents, type AgentsOptions, type AgentsSession, type Outcome } from "./agents.ts";
+export type { Backend, EntryDecision, ExecuteOptions, Instructions, OpenOptions, RunOptions, Session, Task } from "./session.ts";

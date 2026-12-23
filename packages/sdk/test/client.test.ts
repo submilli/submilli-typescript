@@ -222,11 +222,17 @@ describe("discovery", () => {
 });
 
 describe("helpers", () => {
-  test("idempotencyKey keeps short ASCII ids and hashes the rest", async () => {
+  test("base URL trimming preserves interior slashes and removes all trailing slashes", () => {
+    const base = SERVER + "/proxy//api";
+    assert.equal(new Submilli({ baseURL: base + "/".repeat(4096) }).baseURL, base);
+  });
+
+  test("idempotencyKey keeps short visible ASCII ids and hashes the rest", async () => {
     assert.equal(await idempotencyKey("toolu_01ABC"), "toolu_01ABC");
     const long = await idempotencyKey("x".repeat(121));
     assert.match(long, /^[0-9a-f]{64}$/);
     assert.equal(await idempotencyKey("x".repeat(121)), long);
+    assert.match(await idempotencyKey("call 42"), /^[0-9a-f]{64}$/);
     assert.match(await idempotencyKey("ünïcode"), /^[0-9a-f]{64}$/);
     assert.match(await idempotencyKey(""), /^[0-9a-f]{64}$/);
   });
