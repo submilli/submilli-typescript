@@ -37,6 +37,9 @@ The integration test checks one invocation and reads the result after reattachin
 
 ## Use Pi with a Runtime Blueprint
 
+If you already use Pi, add `submilli` to your loader’s `extensionFactories`
+alongside your existing extensions. Keep using `session.prompt()` as usual.
+
 This example uses the `demo` Blueprint above and a model configured in Pi.
 Set `SUBMILLI_SERVER` and `SUBMILLI_SERVER_TOKEN` for your Runtime server.
 The local `lookup` tool stands in for an order database. It exposes the total
@@ -71,25 +74,21 @@ const orders: ExtensionFactory = pi => {
   });
 };
 
-async function startPi(submilli: ExtensionFactory) {
-  const loader = new DefaultResourceLoader({
-    cwd: process.cwd(),
-    agentDir: getAgentDir(),
-    extensionFactories: [orders, submilli],
-  });
-  await loader.reload();
-  return createAgentSession({ resourceLoader: loader });
-}
-
 const backend = runtime({ blueprint: "demo" });
 const submilli = createSubmilliExtension({
   backend,
   allowTools: ["lookup"],
   toolAccess: "strict",
-  systemPrompt: true,
 });
 
-const { session } = await startPi(submilli);
+const loader = new DefaultResourceLoader({
+  cwd: process.cwd(),
+  agentDir: getAgentDir(),
+  extensionFactories: [orders, submilli],
+});
+await loader.reload();
+
+const { session } = await createAgentSession({ resourceLoader: loader });
 try {
   await session.prompt("Use lookup to find the total for order 42.");
   console.log(session.getLastAssistantText());
@@ -117,38 +116,32 @@ function main(): string {
 
 ## Use an Agents External Channel
 
-Keep `orders`, `startPi` and the Pi prompt calls above. Replace the Runtime
-backend and extension configuration with the following. Your application
-supplies the variables and secrets when it creates the extension. Use a channel
-configured for these bindings and keep credentials out of user messages.
+Keep the Pi loader and session setup above. Replace the Runtime extension
+with an Agents extension.
 
 ```ts
 import { agents } from "@submilli/sdk";
 
-const backend = agents({
-  baseURL: process.env.AGENTS_URL!,
-  token: process.env.AGENTS_TOKEN!,
-  space: "acme",
-  channel: "orders",
-});
-
 const submilli = createSubmilliExtension({
-  backend,
-  variables: { tenantId: "acme" },
-  secrets: { ORDERS_TOKEN: process.env.ORDERS_TOKEN! },
-  allowTools: ["lookup"],
-  toolAccess: "exclusive",
+  backend: agents({
+    baseURL: process.env.AGENTS_URL!,
+    token: process.env.AGENTS_TOKEN!,
+    space: "acme",
+    channel: "orders",
+  }),
+  inputType: "order_id", // Optional. Omit to let Pi's model decide.
 });
 ```
 
+If the Channel requires `variables` or `secrets`, pass them alongside `backend`.
+Keep credentials out of user messages.
+
 ### Try a Function on the first prompt
 
-Set `inputType` to one of the Channel's input names. Your normal Pi prompt
-supplies the data. For an input named `order_id` with an integer schema:
+If the Channel declares `order_id` as an integer, replace the prompts in the
+`try` block above with these calls.
 
 ```ts
-const submilli = createSubmilliExtension({ backend, inputType: "order_id" });
-const { session } = await startPi(submilli);
 await session.prompt("42");
 console.log(session.getLastAssistantText());
 await session.prompt("What about order 43?");
@@ -191,33 +184,23 @@ An in-memory Pi conversation has no persisted binding. The extension creates
 no separate store. A customer tool may run again after a lost reply and process
 restart. Use business identifiers, such as a refund ID, to deduplicate writes.
 
-For Runtime, save `submilli.getSession().id` after the first prompt. To continue later,
-create a fresh extension with that ID, the same backend and matching tool
-contracts. This example uses the Runtime session from the first example.
-It starts a new Pi conversation and reads the previous Submilli execution.
-Pi manages its own conversation history separately.
+For Runtime, save `submilli.getSession().id` after the first prompt. To resume,
+add the saved ID to the extension configuration and use the same Pi setup
+with matching tools.
 
 ```ts
-const resumed = createSubmilliExtension({
+const submilli = createSubmilliExtension({
   backend: runtime({ blueprint: "demo" }),
   sessionId: process.env.SUBMILLI_SESSION_ID!,
   allowTools: ["lookup"],
   toolAccess: "strict",
 });
-
-const { session: next } = await startPi(resumed);
-try {
-  await next.prompt("Read the last Submilli run and summarize its result.");
-  console.log(next.getLastAssistantText());
-} finally {
-  next.dispose();
-}
 ```
 
 Use `sessionId` in place of `inputType`, `variables` and `secrets`.
 Attach only after reconciling pending work. Attachment never invokes a selected
 entry again. Disposing Pi leaves the remote session available. When the job is
-complete, the host can call `await resumed.getSession().delete()` for Runtime
+complete, the host can call `await submilli.getSession().delete()` for Runtime
 or explicitly finish an Agents job with its verified outcome.
 
 The extension opens after Pi accepts the prompt, including input transformations
