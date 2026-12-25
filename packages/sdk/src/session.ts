@@ -6,12 +6,15 @@ import type {
 
 export type EntryDecision =
   | { kind: "unbound" }
+  | { kind: "suggested"; name: string; revision: string }
   | { kind: "incompatible" }
   | { kind: "selected"; name: string; revision: string; stage: "trial" | "active" };
 
 export interface Task {
   deliveryId: string;
   input?: { type: string; data: unknown };
+  /** Agents only. Ask the Channel to try the prompt against this input schema. */
+  inputType?: string;
   prompt?: string;
 }
 
@@ -39,6 +42,7 @@ export interface Instructions {
 }
 
 export interface Backend<S extends Session = Session> {
+  readonly kind?: "agents" | "runtime";
   open(options: OpenOptions): Promise<S>;
   attach(id: string, options?: RequestOptions): Promise<S>;
 }
@@ -93,7 +97,7 @@ export class SessionQueue {
 
 // Retain replies only for interrupted runs on this session handle. The server
 // may show the same call after a lost response or cancellation during resume.
-export function completion(api: Omit<Session, "run">): (state: RunState, options: RunOptions) => Promise<ExecuteResult> {
+export function completion(api: Omit<Session, "run">): (state: RunState, options: Omit<RunOptions, "idempotencyKey">) => Promise<ExecuteResult> {
   const interrupted = new Map<string, Answers>();
   return async (state, options) => {
     const id = state.executionId;
@@ -113,9 +117,10 @@ export function checkKey(key: string): void {
   if (!key?.trim()) throw new RangeError("an idempotency key is required");
 }
 
-export function session(queue: SessionQueue, api: Omit<Session, "run">): Session {
+export function session(
+  queue: SessionQueue, api: Omit<Session, "run">, complete: ReturnType<typeof completion> = completion(api),
+): Session {
   const { id } = api;
-  const complete = completion(api);
   function start(code: string, options: ExecuteOptions) {
     checkKey(options.idempotencyKey);
     return api.execute(code, options);

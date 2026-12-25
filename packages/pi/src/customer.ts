@@ -5,7 +5,8 @@ import { inlineRefs, toolResult, type JSONSchema, type PendingCall, type PinnedT
 import { Value } from "typebox/value";
 
 export interface CustomerTools {
-  allowTools: readonly string[];
+  /** All callable application tools by default. Use [] to offer none. */
+  allowTools?: "all" | readonly string[];
   /** Explicit conversions for tools that return display content or private details. */
   outputMappings?: Readonly<Record<string, {
     schema: JSONSchema | TSchema;
@@ -18,19 +19,36 @@ export type Declaration = SessionTool;
 
 export const prefix = "submilli__typescript__";
 
+// ExternalToolName::is_reserved in Agents. In particular, Pi's built-in read
+// must not invalidate an otherwise usable default tool catalog.
+const reserved = new Set((
+  "run search docs last_run package__docs package__function__docs builtins read_attachment call_function " +
+  "function_source complete fail no_response __proto__ constructor prototype webhooks list read list_granted " +
+  "read_granted inspect_package run_trigger read_session_transcript list_volume_files read_volume_file validate " +
+  "list_spaces tags packages question propose add_learner add_dreamer delete secret connect_oauth_secret issue_token " +
+  "revoke_token tokens sessions session approvals trigger_runs webhook_history revisions close_session delete_session " +
+  "facts transcript external_evidence external_tools statistics activate check_function list_proposals read_proposal " +
+  "list_documents read_document assess list_sessions read_transcript read_sessions subscribe join invite"
+).split(" "));
+
 /** Only Pi metadata crosses this boundary. The host retains mappings and handlers. */
 export function discoverCustomerTools(
   pi: Pick<ExtensionAPI, "getAllTools" | "getActiveTools">,
   options: CustomerTools,
+  external = true,
 ): Declaration[] {
-  const allowed = new Set(options.allowTools);
+  const allowed = options.allowTools && options.allowTools !== "all" ? new Set(options.allowTools) : undefined;
   const active = new Set(pi.getActiveTools());
   const declarations: Declaration[] = [];
-  for (const { name, description, parameters, outputSchema, exposure } of pi.getAllTools()) {
+  for (const { name, description, parameters, outputSchema, exposure, sourceInfo } of pi.getAllTools()) {
     // Pi exposes inactive codemode and deferred tools to ctx.executeTool.
     const callable = active.has(name) || exposure === "codemode" || exposure === "deferred";
-    if (!allowed.has(name) || !callable || name.startsWith(prefix) ||
+    if ((allowed && !allowed.has(name)) || !callable || name.startsWith(prefix) ||
         exposure === "model-only" || exposure === "hidden") continue;
+    // Pi's display-only built-ins can mutate files without returning structured
+    // data. Keep them in Pi unless the host provides a safe result mapping.
+    if (sourceInfo?.source === "builtin" && !outputSchema && !mapping(options, name)) continue;
+    if (external && (reserved.has(name) || !/^[A-Za-z0-9_.-]{1,128}$/.test(name))) continue;
     declarations.push({ description, ...contract(name, parameters, outputSchema, options) });
   }
   return declarations;
@@ -73,7 +91,7 @@ export async function answer(
   const { tool, callId, args } = call;
   const declaration = tools.find(t => t.name === tool);
   const live = ctx.tools.find(t => t.name === tool);
-  if (!declaration || !options.allowTools.includes(tool) || !live ||
+  if (!declaration || (options.allowTools && options.allowTools !== "all" && !options.allowTools.includes(tool)) || !live ||
       !matches(declaration, contract(tool, live.parameters, live.outputSchema, options))) {
     return toolResult.denied(callId, "Tool is unavailable for this invocation");
   }

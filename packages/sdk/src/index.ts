@@ -45,6 +45,7 @@ export {
   toolResult,
   type BlueprintPrompt,
   type CreatedSession,
+  type EntryOutcome,
   type ExecuteResult,
   type JSONSchema,
   type LastRun,
@@ -63,5 +64,5 @@ export {
 export { VERSION } from "./version.ts";
 
 export { runtime, type RuntimeSession } from "./runtime.ts";
-export { agents, type AgentsOptions, type AgentsSession, type Outcome } from "./agents.ts";
+export { agents, type Activity, type ExternalState, type AgentsOptions, type AgentsSession, type Outcome } from "./agents.ts";
 export type { Backend, EntryDecision, ExecuteOptions, Instructions, OpenOptions, RunOptions, Session, Task } from "./session.ts";

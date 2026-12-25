@@ -147,3 +147,30 @@ test("a blocked entry callback is denied through Pi without model fallback", asy
   assert.deepEqual(hooks, ["submilli__typescript__entry", "lookup"]);
   assert.equal(endpoint.replies[0]?.ok, false);
 });
+
+test("all selects only eligible application tools, including deferred ones", () => {
+  const active = ["lookup", "private", "model", "read", "submilli__typescript__execute"];
+  const pi = {
+    getActiveTools: () => active,
+    getAllTools: () => [...active, "later", "inactive"].map(name => ({
+      name, description: name, parameters: {}, exposure:
+        name === "private" ? "hidden" : name === "model" ? "model-only" : name === "later" ? "deferred" : "direct",
+    })) as ReturnType<import("@earendil-works/pi-coding-agent").AgentSession["getAllTools"]>,
+  };
+  assert.deepEqual(discoverCustomerTools(pi, {}).map(t => t.name), ["lookup", "later"]);
+  assert.deepEqual(discoverCustomerTools(pi, { allowTools: "all" }).map(t => t.name), ["lookup", "later"]);
+  assert.deepEqual(discoverCustomerTools(pi, { allowTools: [] }), []);
+});
+
+test("display-only Pi built-ins stay local until a structured mapping is provided", () => {
+  const pi = {
+    getActiveTools: () => ["write"],
+    getAllTools: () => [{
+      name: "write", description: "Write", exposure: "direct", parameters: {},
+      sourceInfo: { source: "builtin", path: "builtin:write", scope: "temporary", origin: "top-level" },
+    }] as ReturnType<import("@earendil-works/pi-coding-agent").AgentSession["getAllTools"]>,
+  };
+  assert.deepEqual(discoverCustomerTools(pi, {}), []);
+  const mapped = discoverCustomerTools(pi, { outputMappings: { write: { schema: Type.Null(), map: () => null } } });
+  assert.deepEqual(mapped.map(t => t.name), ["write"]);
+});

@@ -1,5 +1,4 @@
-// Native Agents endpoint for SDK and Pi tests only. Execution envelopes are
-// contract examples for SUB-1782 and SUB-1776 while those routes are in flight.
+// Native Agents endpoint for SDK and Pi tests only. Use different execution IDs and request keys.
 import { agents } from "../src/index.ts";
 import { PROMPT, SERVER, TOKEN, type Recorded } from "./fake-server.ts";
 
@@ -11,6 +10,10 @@ export class FakeAgents {
   readonly runs = new Map<string, Json>();
   readonly keys = new Map<string, string>();
   readonly replies: Json[] = [];
+  readonly reports = new Map<string, Json>();
+  readonly executions = new Map<string, string>();
+  failure?: { kind: string; message: string };
+  onAdmission?: (executionId: string) => void;
   sequence = 1;
   entry: Json = { entry_decision: "unbound" };
   repeat = false;
@@ -20,6 +23,14 @@ export class FakeAgents {
   private last?: Json;
   private receipt?: { key: string; expected: number; completion: Json };
   tools: unknown = [];
+
+  private finished(code: string, result: string | null, error: Json | null) {
+    if (code !== "entry") return { status: "finished", result, error, console: [] };
+    const stage = (this.entry.entry_function as Json).stage;
+    const disposition = error ? (error.kind === "permission_denied" ? "denied" : error.kind)
+      : stage === "trial" ? "review" : "returned";
+    return { status: "finished", result, error, console: [], entry_outcome: { stage, disposition } };
+  }
 
   backend() {
     return agents({ space: "acme", channel: "orders", token: TOKEN, baseURL: SERVER, fetch: this.fetch });
@@ -47,11 +58,17 @@ export class FakeAgents {
       switch (route) {
         case "": return Response.json({
           ...view, instructions: "Trusted system text", tools: this.tools, completion: this.receipt?.completion,
+          pending_approvals: [], pending_calls: [],
+          executions: [...this.executions].map(([request_id, execution_id]) => {
+            const run = this.runs.get(execution_id)!;
+            return { request_id, execution_id, entry: this.keys.get(request_id) === "entry",
+              status: run.status === "finished" ? "completed" : run.status === "suspended" ? "running" : run.status };
+          }),
         });
         case "/prompt": return Response.json(PROMPT);
         case "/packages/search": return Response.json({ results: [{ name: query.get("q") }] });
         case "/packages/docs": return Response.json({
-          results: query.getAll("names[]").map(name => ({ name, text: "# jina", found: true })),
+          results: query.getAll("names[]").map(name => ({ name, text: name === "@functions/order-total" ? "# @functions/order-total\nOrder total.\ndeclare function orderTotal(job: {input: number}): number;" : "# jina", found: true })),
         });
         case "/builtins": return Response.json({ namespaces: ["JSON"] });
         case "/builtins/docs": return Response.json({ results: query.getAll("name").map(name => ({ name })) });
@@ -64,17 +81,20 @@ export class FakeAgents {
       const code = route === "/entry" ? "entry" : String(body.code);
       if (this.keys.has(key)) {
         if (this.keys.get(key) !== code) return error(409, "idempotency_key_reused");
-        return state(this.runs.get(key)!);
+        return state(this.runs.get(this.executions.get(key)!)!);
       }
       if (body.expected_sequence !== this.sequence) return error(409, "stale");
       this.sequence++;
       this.keys.set(key, code);
       const [call] = this.programs.get(code) ?? [];
-      const ids = { session_id: "s1", execution_id: key };
+      const ids = { session_id: "s1", execution_id: "czE." + this.sequence };
+      this.executions.set(key, ids.execution_id);
       const run = call
         ? { ...ids, status: "suspended", calls: [{ tool: call[0], args: call[1], call_id: "c1" }] }
-        : { ...ids, status: this.stopped || "finished", result: "ok", console: [], error: null };
-      this.runs.set(key, run);
+        : this.stopped ? { ...ids, status: this.stopped }
+        : { ...ids, ...this.finished(code, this.failure ? null : "ok", this.failure ?? null) };
+      this.runs.set(ids.execution_id, run);
+      this.onAdmission?.(ids.execution_id);
       if (!call) this.last = run;
       if (this.lost) {
         this.lost = false;
@@ -99,9 +119,25 @@ export class FakeAgents {
       }
       const result = reply.value as Json | undefined;
       this.sequence++;
-      this.last = { ...run, status: "finished", result: reply.ok ? String(result?.total) : null, error: reply.error ?? null };
+      const request = [...this.executions].find(([, id]) => id === runId)![0];
+      const rejection = reply.error as Json | undefined;
+      const failure = rejection?.kind === "denied" ? { ...rejection, kind: "permission_denied" } : rejection ?? this.failure ?? null;
+      this.last = { ...run, ...this.finished(this.keys.get(request)!, failure ? null : String(result?.total), failure) };
       this.runs.set(runId, this.last);
       return state(this.last);
+    }
+    if (method === "POST" && route === "/reports" && key) {
+      const previous = this.reports.get(key);
+      if (previous) {
+        if (previous.elapsed_ms !== body.elapsed_ms || JSON.stringify(previous.activity) !== JSON.stringify(body.activity)) {
+          return error(409, "conflicting_retry");
+        }
+        return Response.json(previous);
+      }
+      if (body.expected_sequence !== this.sequence) return error(409, "stale_sequence");
+      const report = { event_id: key, sequence: ++this.sequence, elapsed_ms: body.elapsed_ms, activity: body.activity };
+      this.reports.set(key, report);
+      return Response.json(report);
     }
     if (method === "POST" && route === "/finish" && key) {
       if (this.receipt) {
