@@ -4,8 +4,8 @@ Give an embedded Pi coding agent access to a Submilli session. The same six Pi
 tools work with a Runtime Blueprint or an Agents External Channel. Pi owns the
 model and runs customer tools locally through its normal validation and hooks.
 
-The Agents execution and callback routes are provisional. The SDK tests use a
-local stand-in until the node exposes them. Runtime is tested against Server 0.6.4.
+The Agents tests use a local HTTP fixture and embedded Pi 1.10.0. Runtime is
+tested against Server 0.6.4.
 
 ## Try the example
 
@@ -141,42 +141,57 @@ const submilli = createSubmilliExtension({
 });
 ```
 
-### Process a typed order event
+### Try a Function on the first prompt
 
-For event-driven work, use the Agents backend above and supply the event ID
-and typed input separately from the prompt. Use the same delivery ID when
-retrying the same event across Pi sessions. If you omit it, the extension
-derives one from the Pi session ID.
+Set `inputType` to one of the Channel's input names. Your normal Pi prompt
+supplies the data. For an input named `order_id` with an integer schema:
 
 ```ts
-const event = { id: "delivery-123", orderId: "42" };
-const job = createSubmilliExtension({
-  backend,
-  allowTools: ["lookup"],
-  deliveryId: event.id,
-  input: { type: "check_order", data: { orderId: event.orderId } },
-});
-
-const { session: worker } = await startPi(job);
-try {
-  await worker.prompt(`Check order ${event.orderId}.`);
-  console.log(job.getSession().entry);
-  console.log(worker.getLastAssistantText());
-} finally {
-  worker.dispose();
-}
+const submilli = createSubmilliExtension({ backend, inputType: "order_id" });
+const { session } = await startPi(submilli);
+await session.prompt("42");
+console.log(session.getLastAssistantText());
+await session.prompt("What about order 43?");
 ```
 
-On a new Agents job, an unbound or incompatible entry continues to Pi as usual.
-A selected Function runs once through a temporary Pi tool with the pinned
-arguments. Pi records the local steps with zero token usage. A successful active
-entry answers locally. A successful trial goes to the configured model for review.
-A blocked or failed entry stops locally and requires host intervention.
-These execution routes are still tested against the Agents fixture.
+Agents tries only the named schema. A string schema takes the original text.
+Other schemas use JSON. In this example the Function receives `{ input: 42 }`.
+Pi retains the original user text. The extension uses Pi's session ID for
+delivery and takes neither `deliveryId` nor `input`. For an explicit data
+object independent of the prompt, use the SDK's Agents backend directly.
+
+- An active return yields a local assistant answer with zero customer model
+  requests. The task, tool result, nested calls and answer live in Pi's history.
+- A trial, escalation or settled failure continues with the customer's model.
+  A denial, exhausted budget or uncertain execution blocks automatic handoff.
+  Pi polls the admitted execution while Agents awaits approval.
+- If the first prompt is instead `"What's the total for order 42?"`, the text
+  fails the integer schema. When the binding is compatible, Pi receives the
+  Function's description and signature and can use it through `@functions`.
+- With no `inputType`, an unbound input or an incompatible Function, Pi's model
+  takes the first turn. Later prompts always leave Function selection to Pi.
+
+The extension reports assistant activity and tool status automatically, including
+callback IDs. It does not send private tool display text or model reasoning in
+these reports. Session idle time and Pi shutdown imply no task outcome. Agents
+records inactivity as `expired`. Explicit SDK completion is optional.
 
 ## Resume a Submilli session
 
-Save `submilli.getSession().id` after the first prompt. To continue later,
+Reopen a saved Pi conversation with the same Agents extension configuration.
+A hidden Pi custom entry links the branch to the Agents session. On the next
+prompt Pi reattaches and follows pending work by execution ID. If Agents
+finished before Pi saved the tool result, Pi retrieves that result without
+starting another execution. If a request or poll fails, Pi stops the turn
+and blocks further prompts on that handle. Reopen the saved Pi session to
+check the receipt. A stuck or uncertain execution needs reconciliation first.
+On recovery or after 32 callbacks the model is
+warned that its list of prior calls may be incomplete.
+An in-memory Pi conversation has no persisted binding. The extension creates
+no separate store. A customer tool may run again after a lost reply and process
+restart. Use business identifiers, such as a refund ID, to deduplicate writes.
+
+For Runtime, save `submilli.getSession().id` after the first prompt. To continue later,
 create a fresh extension with that ID, the same backend and matching tool
 contracts. This example uses the Runtime session from the first example.
 It starts a new Pi conversation and reads the previous Submilli execution.
@@ -199,14 +214,16 @@ try {
 }
 ```
 
-Use `sessionId` in place of `deliveryId`, `input`, `variables` and `secrets`.
+Use `sessionId` in place of `inputType`, `variables` and `secrets`.
 Attach only after reconciling pending work. Attachment never invokes a selected
 entry again. Disposing Pi leaves the remote session available. When the job is
 complete, the host can call `await resumed.getSession().delete()` for Runtime
 or explicitly finish an Agents job with its verified outcome.
 
-Pi continues past exceptions in input hooks. If setup fails, the extension
-consumes the prompt, displays a generic error and prevents automatic retries.
+The extension opens after Pi accepts the prompt, including input transformations
+and template expansion. Pi validates its configured model before that step.
+If setup fails, the extension aborts the turn before inference and displays
+a generic error. It does not automatically retry initialization.
 After prompting, `submilli.getSession()` returns the SDK session or throws the
 initialization error with its cause. For side effects across process
 restarts, persist receipts and reconcile interrupted work before continuing.
@@ -251,7 +268,13 @@ The tool names share the prefix `submilli__typescript__`.
 
 ## Customer tools and permissions
 
-Only allowlisted tools callable from other tools are declared. Pi includes
+By default, `allowTools: "all"` offers every eligible callable tool. Supply
+a list to restrict exposure, or `[]` to offer none. Agents excludes reserved
+names such as `read`. Check your tool schemas and descriptions for secrets
+before enabling the extension. Display-only Pi built-ins such as
+`write` stay in Pi by default. Supply an output mapping to offer one to Submilli.
+In exclusive mode, explicitly listed names are reserved even if ineligible or
+absent from a saved session's pinned tools. Pi includes
 active direct tools and callable codemode and deferred tools. The adapter
 checks the live callable set again at dispatch and calls `ctx.executeTool`.
 Hidden, model-only and Submilli tools are excluded. The Pi adapter for Agents checks schemas and contract versions against the pinned declarations.
@@ -268,7 +291,7 @@ const submilli = createSubmilliExtension({
 });
 ```
 
-| Mode | Direct calls to allowlisted tools | Other Pi tools |
+| Mode | Direct calls to offered tools | Other Pi tools |
 | --- | --- | --- |
 | `shared` | Pi's normal exposure rules | Pi's normal exposure rules |
 | `exclusive` | Only through Submilli callbacks | Pi's normal exposure rules |

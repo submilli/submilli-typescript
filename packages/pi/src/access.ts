@@ -14,11 +14,13 @@ export const names: Record<"execute" | "lastRun" | "search" | "builtinsList" | "
 };
 
 export const entryTool: string = prefix + "entry";
+export const resumeTool: string = prefix + "resume";
 const sdkTools = new Set(Object.values(names));
 
 interface AccessPolicy {
   install(pi: ExtensionAPI): void;
   allowEntry(id: string): void;
+  restrict(names: readonly string[]): void;
   prepareLoadout(loadout: ToolLoadout): ToolLoadoutChanges;
   dispatch<T>(parent: string, name: string, invoke: () => Promise<T>): Promise<T>;
 }
@@ -30,21 +32,25 @@ export function toolAccess(mode: ToolAccess, allowTools: readonly string[]): Acc
   }
 
   let entryId: string | undefined;
+  const restrictedNames = new Set(allowTools);
   const callback = new AsyncLocalStorage<{ parent: string; name: string; used: boolean }>();
 
   function restricted(name: string) {
     if (mode === "shared" || sdkTools.has(name)) return false;
-    return mode === "strict" || allowTools.includes(name);
+    return mode === "strict" || restrictedNames.has(name);
   }
 
   return {
+    restrict(names) {
+      for (const name of names) restrictedNames.add(name);
+    },
     allowEntry(id: string) {
       entryId = id;
     },
     install(pi: ExtensionAPI) {
       if (mode === "shared") return;
       pi.on("tool_call", event => {
-        if (event.toolName === entryTool && event.toolCallId === entryId && !event.parentToolCallId) {
+        if ((event.toolName === entryTool || event.toolName === resumeTool) && event.toolCallId === entryId && !event.parentToolCallId) {
           entryId = undefined;
           return;
         }

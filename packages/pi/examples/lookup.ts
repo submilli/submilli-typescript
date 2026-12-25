@@ -48,6 +48,7 @@ function lookupModel() {
 
 export async function runPi<S extends Session>(
   submilli: SubmilliExtension<S>, customer: ExtensionFactory, fake = lookupModel(), prompts = ["Check order 42"],
+  saved?: SessionManager,
 ) {
   const models = await ModelRuntime.create({
     credentials: new InMemoryCredentialStore(), modelsStore: new InMemoryModelsStore(),
@@ -63,13 +64,13 @@ export async function runPi<S extends Session>(
   await loader.reload();
   const { session: pi } = await createAgentSession({
     cwd, agentDir: cwd, settingsManager, modelRuntime: models, model: fake.getModel(),
-    sessionManager: SessionManager.inMemory(cwd), resourceLoader: loader, noTools: "builtin",
+    sessionManager: saved ?? SessionManager.inMemory(cwd), resourceLoader: loader, noTools: "builtin",
   });
   try {
     for (const prompt of prompts) await pi.prompt(prompt);
     const session = submilli.getSession();
     const messages = pi.messages.filter(m => m.role === "toolResult");
-    return { session, messages, modelCalls: fake.state.callCount, transcript: pi.messages, tools: pi.getActiveToolNames() };
+    return { session, messages, answer: pi.getLastAssistantText(), modelCalls: fake.state.callCount, transcript: pi.messages, tools: pi.getActiveToolNames() };
   } finally {
     pi.dispose();
     rmSync(cwd, { recursive: true, force: true });

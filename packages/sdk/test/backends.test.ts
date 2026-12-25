@@ -119,6 +119,27 @@ test("Agents replays a lost keyed execute and an unacknowledged callback once", 
   assert.deepEqual(server.requests.filter(r => r.path.endsWith("/execute")).map(r => r.headers.get("idempotency-key")), ["run-1", "run-1"]);
 });
 
+test("following an interrupted program reuses the local tool answer", async () => {
+  const server = new FakeAgents();
+  server.programs.set("code", [["lookup", { id: "42" }]]);
+  const session = await server.backend().open(open);
+  const abort = new AbortController();
+  await assert.rejects(session.run("code", {
+    ...run, signal: abort.signal,
+    onToolCall(call) {
+      abort.abort();
+      return toolResult.success(call.callId, { total: 45 });
+    },
+  }), { name: "AbortError" });
+  assert.equal(server.replies.length, 0);
+  const [pending] = (await session.inspect()).executions;
+  assert.ok(pending);
+  const result = await session.follow(pending.executionId, {});
+  assert.equal(result.result, "45");
+  assert.equal(server.replies.length, 1);
+  assert.equal(server.requests.filter(r => r.path.endsWith("/execute")).length, 1);
+});
+
 test("Agents preserves selected entries and invokes explicitly without caller arguments", async () => {
   for (const stage of ["trial", "active"]) {
     const server = new FakeAgents();
@@ -298,4 +319,34 @@ test("Agents can finish a cancelled job on the same handle", async () => {
   await assert.rejects(session.run("program", run), e => e instanceof RunStateError && e.status === "cancelled");
   await session.finish("cancelled", { idempotencyKey: "finish" });
   assert.deepEqual(server.requests.at(-1)?.body, { expected_sequence: 2, outcome: "cancelled" });
+});
+
+test("Agents sends prompt hints and exposes suggestions without admitting an entry", async () => {
+  const server = new FakeAgents();
+  server.entry = { entry_decision: "suggested", suggested_function: { name: "total", revision: "7" } };
+  const backend = server.backend();
+  const s = await backend.open({ deliveryId: "p", prompt: "total please", inputType: "order" });
+  assert.deepEqual(server.requests[0]?.body, { prompt: "total please", input_type: "order", tools: [] });
+  assert.deepEqual(s.entry, { kind: "suggested", name: "total", revision: "7" });
+  await assert.rejects(s.invokeEntry(run));
+  await assert.rejects(backend.open({ ...open, inputType: "order" }));
+});
+
+test("Agents refreshes stale reports, replays receipts and preserves the latest sequence", async () => {
+  const server = new FakeAgents();
+  const session = await server.backend().open(open);
+  server.sequence++;
+  const opts = { idempotencyKey: "event1", elapsedMs: 5 };
+  assert.equal(await session.report({ kind: "sdk_assistant" }, opts), 3);
+  const result = await session.run("code", run);
+  assert.equal(await session.report({ kind: "sdk_assistant" }, opts), 3);
+  await assert.rejects(session.report({ kind: "sdk_assistant" }, { ...opts, elapsedMs: 8 }), ConflictError);
+  await session.report({ kind: "sdk_assistant" }, { ...opts, idempotencyKey: "event2" });
+  const status = await session.inspect();
+  assert.equal(status.sequence, 5);
+  assert.deepEqual(status.executions, [{ requestId: run.idempotencyKey, executionId: result.executionId,
+    entry: false, status: "completed" }]);
+  await session.finish("success", { ...run, customerModelRequests: 0 });
+  assert.equal(server.requests.at(-1)?.body?.customer_model_requests, 0);
+  assert.equal((await session.inspect()).outcome, "success");
 });

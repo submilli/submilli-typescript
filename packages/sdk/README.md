@@ -48,8 +48,12 @@ nonempty prompt. It opens with the delivery ID as the idempotency key and
 pins the input, prompt and approved contracts. Use stable, unique visible
 ASCII keys without whitespace. Never reuse a delivery key for a different task.
 
-Opening runs no program or model. An Agents session can return `unbound`,
-`incompatible` or `selected` with a pinned Function name, revision and stage.
+Opening runs no program or model. Supply `inputType` with a nonempty prompt
+instead of `input` to try a named Channel schema. Agents treats a string schema
+as raw text and parses other prompts as JSON. A mismatch with a compatible
+Function returns `suggested` with its name and revision. The caller can read
+`@functions/<name>` docs and let its model choose. Other decisions are `unbound`,
+`incompatible` and `selected` with a pinned Function name, revision and stage.
 Call `session.invokeEntry({ idempotencyKey, onToolCall })` explicitly on a
 selected Agents session before executing another program. The backend uses the
 original arguments. The host owns trial review and any decision to use a model.
@@ -80,12 +84,13 @@ instead provide `delete()` and `rebind(secrets)`.
 
 ### Agents protocol status
 
-Session open, read and finish follow the native External Channel API.
-Execution and discovery are **preview** operations tested with the
-[Agents fixture](test/fake-agents.ts). Live compatibility awaits SUB-1782,
-SUB-1776, SUB-2786 and the end-to-end verification in SUB-2791.
+Use `inspect()` to read progress and completion, including server-owned
+`expired`. Use `follow(executionId, options)` to continue an existing operation.
+An entry result includes `entryOutcome`. Report activity with
+`report(activity, { idempotencyKey, elapsedMs })` before any explicit finish.
+Supply `customerModelRequests` on finish only if all requests were reported.
 
-The proposed routes start at `/v1/sessions/{id}/external`. POST `/execute`
+The native routes start at `/v1/sessions/{id}/external`. POST `/execute`
 or `/entry` takes the current `expected_sequence` and an idempotency header.
 Only execute takes `code`. GET `/runs/{executionId}` polls. POST
 `/runs/{executionId}/resume` submits `results` keyed by call ID. Each response

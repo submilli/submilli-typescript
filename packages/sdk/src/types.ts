@@ -72,6 +72,11 @@ export interface RunError {
   raw: Record<string, unknown>;
 }
 
+export type EntryOutcome =
+  | { stage: "active"; disposition: "returned" }
+  | { stage: "trial"; disposition: "review" }
+  | { stage: "trial" | "active"; disposition: "escalated" | "failed" | "denied" | "budget_exhausted" };
+
 /**
  * A finished run (`status: "finished"`).
  *
@@ -79,12 +84,15 @@ export interface RunError {
  * finished run as `completed`, with this result in its `response`.
  */
 export interface ExecuteResult {
+  entryOutcome?: EntryOutcome;
   status: "finished";
   executionId: string;
   sessionId: string;
   /**
-   * What `main` returned: a string as is, other values as JSON text, `null`
-   * on an undefined return or a failure.
+   * Agents entries return JSON text even for strings and JSON null. Programs
+   * return strings as is and other values as JSON text. An undefined return
+   * yields "(main returned no value)" for Agents programs and JS null for
+   * entries and Runtime. A failure has a null result.
    */
   result: string | null;
   console: string[];
