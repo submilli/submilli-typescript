@@ -1,8 +1,33 @@
 # Changelog
 
-## Unreleased
+All notable changes to this project are recorded here. The format follows
+[Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and the project uses
+[Semantic Versioning](https://semver.org/).
 
-- Install `createSubmilliExtension` directly in Pi. The first prompt opens or attaches a Submilli session and follow-ups reuse it. Pi supplies the delivery ID and prompt. Configure variables, secrets and an optional `inputType` on the extension.
-- Run selected Agents entries locally through Pi hooks. Successful active entries answer without a customer model call. Trials continue to the configured model for review. Agents execution is provisional.
-- Offer all eligible tools by default or restrict them with `allowTools`. Set `toolAccess` to `shared` to retain direct Pi access or `strict` to expose only the six Submilli tools.
-- Append tool guidance and trusted External Channel instructions to Pi’s system prompt by default. Set `systemPrompt: false` to disable both additions.
+## [0.1.0] - 2026-12-30
+
+First release, for embedded Pi (`@earendil-works/pi-coding-agent` 1.10) and `@submilli/sdk` 0.1.2+.
+
+### Added
+
+- `createSubmilliExtension` to install Submilli directly in an embedded Pi session with either a
+  Runtime Blueprint or an Agents External Channel backend, exposing `getSession()` and the six
+  `submilli__typescript__*` tools (`execute`, `last_run`, `packages__search`, `packages__docs`,
+  `builtins__list`, `builtins__docs`). The first user prompt opens or attaches the Submilli
+  session (using Pi's session ID as the delivery ID) and follow-up prompts reuse it. Configure
+  `variables`, `secrets`, an optional `inputType`, or `sessionId` on the extension.
+- Local Agents External Channel entry execution and session recovery through Pi hooks: active
+  entries answer without a customer model request, while trials, escalations, and settled
+  failures continue to the configured Pi model for review, and denials, exhausted budgets, or
+  uncertain executions block automatic handoff. Saved Pi branches persist the Agents session
+  binding to reattach, follow pending or approval-waiting executions, recover undelivered
+  results, and report assistant and tool activity automatically. The Agents execution protocol
+  is provisional.
+- Customer tool discovery (`discoverCustomerTools`), schema/contract-version validation
+  (`contractVersions`), structured output mappings (`outputMappings`), and access control: offer
+  all eligible callable tools by default or restrict them with `allowTools`, and set
+  `toolAccess` to `exclusive` (default, offered tools only via Submilli callbacks), `shared`
+  (retain direct Pi access), or `strict` (expose only the six Submilli tools directly).
+- System prompt guidance and trusted Agents External Channel instructions appended to Pi's
+  structured system prompt sections by default; set `systemPrompt: false` to disable both
+  additions.
