@@ -4,10 +4,34 @@ Give an embedded Pi coding agent access to a Submilli session. The same six Pi
 tools work with a Runtime Blueprint or an Agents External Channel. Pi owns the
 model and runs customer tools locally through its normal validation and hooks.
 
-The Agents tests use a local HTTP fixture and embedded Pi 1.10.0. Runtime is
-tested against Server 0.6.4.
+## Try an Agents External Channel
 
-## Try the example
+Follow [Embed Pi with External Channels](https://submilli.ai/docs/agents/embedded-pi/)
+to configure a disposable `support/orders` Channel and review a learned Function.
+The [order example](examples/orders.ts) connects directly to Agents using the
+workspace SDK transport. Set `AGENTS_URL` to the workspace base URL and
+`AGENTS_TOKEN` to a bearer token with `external_controller` for that Channel.
+No Runtime Server or customer model key is needed. A live learner uses its own
+granted model.
+
+From this repository's root on Node 24.14.1, install the locked versions of Pi
+1.10.0, `@submilli/pi` 0.1.0 and `@submilli/sdk` 0.1.2.
+
+```sh
+npm ci --ignore-scripts --no-audit --no-fund --workspace @submilli/pi --workspace @submilli/sdk
+node --conditions=submilli-source packages/pi/examples/orders.ts total
+```
+
+Each run creates a fresh session and records an outcome. Repeat with `double`.
+After activation, expect one lookup, zero model requests and an answer of
+`7` or `14`. Try `conflict` or `missing` for escalation, `list` for an unbound
+input, `unrelated` or `incompatible` for tool changes and `denied` for a blocked
+callback. The demo keeps Pi history in memory. Revoke the test token and clean
+up the example resources when done. Closed sessions stay in Agents.
+
+## Try the Runtime example
+
+Runtime is tested against Server 0.6.4.
 
 From the TypeScript repository, use Node 22.19+ or 24 and run `npm ci`.
 The [example](examples/lookup.ts) uses Pi 1.10.0's fake model provider. It
@@ -151,7 +175,8 @@ Agents tries only the named schema. A string schema takes the original text.
 Other schemas use JSON. In this example the Function receives `{ input: 42 }`.
 Pi retains the original user text. The extension uses Pi's session ID for
 delivery and takes neither `deliveryId` nor `input`. For an explicit data
-object independent of the prompt, use the SDK's Agents backend directly.
+object independent of the prompt, wrap the SDK backend's `open` method as in
+[orders.ts](examples/orders.ts). Keep Pi's delivery ID and discovered tools.
 
 - An active return yields a local assistant answer with zero customer model
   requests. The task, tool result, nested calls and answer live in Pi's history.
@@ -161,13 +186,15 @@ object independent of the prompt, use the SDK's Agents backend directly.
 - If the first prompt is instead `"What's the total for order 42?"`, the text
   fails the integer schema. When the binding is compatible, Pi receives the
   Function's description and signature and can use it through `@functions`.
-- With no `inputType`, an unbound input or an incompatible Function, Pi's model
-  takes the first turn. Later prompts always leave Function selection to Pi.
+- A prompt without `inputType` or explicit input, an unbound input or an
+  incompatible Function leaves the first turn to Pi's model. Later prompts
+  always leave Function selection to Pi.
 
 The extension reports assistant activity and tool status automatically, including
 callback IDs. It does not send private tool display text or model reasoning in
 these reports. Session idle time and Pi shutdown imply no task outcome. Agents
-records inactivity as `expired`. Explicit SDK completion is optional.
+records inactivity as `expired`. Call `await submilli.getSession().finish(...)`
+with an explicit outcome and model request count for each completed job.
 
 ## Resume a Submilli session
 
